@@ -704,8 +704,11 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     if (added) {
       // The sign-up page for their role (au pair or family), with their email filled in.
       const signup = `${publicBase()}/#/register?${role ? `role=${role}&` : ''}email=${encodeURIComponent(email)}`;
-      const { subject, text } = waitlistEmail(lang, `${publicBase()}/api/waitlist/leave?t=${token}`, early ? earlyDays() : 0, signup);
-      try { await mailer({ to: email, subject, text }); } catch (e) { console.error('Waitlist email failed:', e.message); }
+      // Links whichever app is already out, with a picture of the app on top (plain text stays for mail apps without HTML).
+      const apps = { android: liveStoreUrl(process.env.PLAY_STORE_URL), ios: liveStoreUrl(process.env.APP_STORE_URL) };
+      const mail = withMedia(waitlistEmail(lang, `${publicBase()}/api/waitlist/leave?t=${token}`, early ? earlyDays() : 0, signup, apps),
+        { image: 'swipe-match-chat.jpg', alt: 'Swipe, match and chat on PairMundo', base: publicBase(), lang });
+      try { await mailer({ to: email, ...mail }); } catch (e) { console.error('Waitlist email failed:', e.message); }
     }
     return { ok: true };
   }));
@@ -3920,7 +3923,8 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     return { ok: true };
   }));
 
-  // The November 2026 update email to every active agency: the admin sees who gets it and the text, then sends it once.
+  // The agency page update email to every active agency (first sent in November 2026, now for agencies who joined since):
+  // the admin sees who gets it and the text, then sends it once.
   const agencyUpdateMail = (a) => {
     const to = (a.user_id && db.prepare('SELECT email FROM users WHERE id = ?').get(a.user_id)?.email) || a.invite_email || null;
     const link = a.user_id ? `${publicBase()}/#/agency` : `${publicBase()}/#/agency-signup?email=${encodeURIComponent(to || '')}`;
@@ -3946,8 +3950,8 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     return { sent, missing };
   }));
 
-  // ---------- agencies that are short of au pairs before launch ----------
-  // Every partner agency is meant to have at least NUDGE_TARGET au pairs on PairMundo before launch. The admin sees the
+  // ---------- agencies that are short of au pairs ----------
+  // Every partner agency is meant to have at least NUDGE_TARGET au pairs on PairMundo. The admin sees the
   // active ones with fewer than NUDGE_BELOW and writes to each from their own mailbox, offering to upload the agency's
   // list for it once, for free, and then pastes that list on the agency's page (POST /admin/ambassadors/:id/invites):
   // everyone on it gets the agency's invitation, tagged to its code.

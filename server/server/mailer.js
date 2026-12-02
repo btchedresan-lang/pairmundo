@@ -33,9 +33,13 @@ export function createMailer() {
 }
 
 /** The "you're on the list" email, with a link to leave the list. */
-export const waitlistEmail = (lang, leaveUrl, earlyDays = 0, signupUrl = 'https://pairmundo.com') => {
-  const v = { app: APP_NAME, link: leaveUrl, days: earlyDays, signup: signupUrl };
-  const body = t(lang, "Thanks for your interest in {app}!\n\nWe'll email you when the iPhone and Android apps are ready. Until then you can already sign up and start matching on the website. This link opens the sign-up page with your email filled in: {signup}\n\nTo leave the list, open this link: {link}", v);
+export const waitlistEmail = (lang, leaveUrl, earlyDays = 0, signupUrl = 'https://pairmundo.com', apps = {}) => {
+  // apps: the live store links ({ android, ios }). Once one app is out, the email links it and waits for the other.
+  const live = apps.android && !apps.ios ? ['Android', apps.android, 'iPhone'] : apps.ios && !apps.android ? ['iPhone', apps.ios, 'Android'] : null;
+  const v = { app: APP_NAME, link: leaveUrl, days: earlyDays, signup: signupUrl, ...(live ? { live: live[0], store: live[1], soon: live[2] } : {}) };
+  const body = live
+    ? t(lang, "Thanks for your interest in {app}!\n\nThe {live} app is out now: {store}\n\nWe'll email you the day the {soon} app is ready. You can also sign up and start matching on the website today. This link opens the sign-up page with your email filled in: {signup}\n\nTo leave the list, open this link: {link}", v)
+    : t(lang, "Thanks for your interest in {app}!\n\nWe'll email you when the iPhone and Android apps are ready. Until then you can already sign up and start matching on the website. This link opens the sign-up page with your email filled in: {signup}\n\nTo leave the list, open this link: {link}", v);
   // A family who got an early family bonus spot hears about it just before the leave link.
   const at = body.lastIndexOf('\n\n');
   const early = t(lang, 'Your family is one of the first to join, so you get {days} extra free days of the Family Pass on top of the free trial. Sign up with this email address and use them whenever it suits you.', v);
@@ -286,13 +290,13 @@ export const teamInviteEmail = ({ name, email, link }) => ({
     'Badji', 'Co-founder & Partnerships, PairMundo'].join('\n'),
 });
 
-/** Tells an agency what's new on its agency page and asks it to invite its families and au pairs before the
- *  24 November launch (November 2026). In English, like the other partner emails; signed by Badji. */
+/** Tells an agency what its agency page can do and asks it to invite its families and au pairs now that PairMundo
+ *  is live. In English, like the other partner emails; signed by Badji. */
 export const agencyUpdateEmail = ({ name, link, code }) => ({
-  subject: `Invite your families and au pairs to ${APP_NAME} now, so they're ready for launch on 24 November`,
+  subject: `Invite your families and au pairs to ${APP_NAME}: families are signing up now`,
   text: [`Hello ${name} team,`, '',
-    `The ${APP_NAME} apps launch in the App Store and Google Play on 24 November. Android and the website are already open, and your agency page has new tools to get your families and au pairs ready before then.`, '',
-    'Please invite them this week. Families and au pairs with a finished profile on launch day can start matching straight away.', '',
+    `${APP_NAME} is live, families are signing up every day, and your agency page has the tools to bring your own families and au pairs on board.`, '',
+    'Please invite them this week. Families and au pairs with a finished profile can start matching straight away.', '',
     'What you can do now:',
     '- Invite families and au pairs by email from your agency page. They get a link to a free account and join your agency when they sign up with that email. You see who has joined.',
     code ? `- Or share your link: ${link.split('/#')[0]}/?ref=${code}` : null,
@@ -300,7 +304,7 @@ export const agencyUpdateEmail = ({ name, link, code }) => ({
     '- Follow each of your families from new enquiry to placed, with private notes and whether your fee is paid.',
     '- Keep a record of every first match between your families and your au pairs.', '',
     "I've attached a one-page guide to the best way to set up au pair and family profiles. Feel free to forward it to them.", '',
-    'We can also hide contact details in chats until you confirm a placement, let you approve each new family first, and include the Family Pass for your families. Just reply to this email if you want any of these.', '',
+    `Phone numbers, emails and social handles are kept out of profiles and chats on ${APP_NAME} until a placement is confirmed, so your families and au pairs stay with you. We can also let you approve each new family first, and include the Family Pass for your families. Just reply to this email if you want either of these.`, '',
     'Open your agency page:', link, '',
     'Questions? Just reply to this email.', '',
     'Best regards,', 'Badji', `Co-founder & Partnerships, ${APP_NAME}`].filter((x) => x != null).join('\n'),
@@ -320,7 +324,7 @@ export const agencyFamilyInviteEmail = ({ from, name, message, link, email, role
 });
 
 /**
- * Badji's one-to-one email to a partner agency that is short of the au pairs it should have on PairMundo before launch
+ * Badji's one-to-one email to a partner agency that is short of the au pairs it should have on PairMundo
  * (target, 50), offering to upload them for the agency as a one-time free help. The admin sends it from their own
  * mailbox (it opens in their mail app), so it reads as a plain personal email, not a newsletter. In English, like
  * agencyUpdateEmail.
@@ -329,8 +333,8 @@ export const agencyUploadOfferEmail = ({ name, code, signup = null, aupairs = 0,
   subject: `We'll put your au pairs on ${APP_NAME} for you, free`,
   text: [`Dear ${name} team,`, '',
     aupairs
-      ? `Thank you for joining ${APP_NAME}. ${aupairs === 1 ? '1 au pair has' : `${aupairs} au pairs have`} joined with your code ${code} so far. We're aiming for at least ${target} au pairs from each partner agency before launch on 24 November, so that the families signing up have plenty of your candidates to choose from. I'd like to help you get there.`
-      : `Thank you for joining ${APP_NAME}. Your agency is set up with the code ${code}, but none of your au pairs are on it yet, so the families who are signing up can't see them. We're aiming for at least ${target} au pairs from each partner agency before launch on 24 November, and I'd like to help you get there.`, '',
+      ? `Thank you for joining ${APP_NAME}. ${aupairs === 1 ? '1 au pair has' : `${aupairs} au pairs have`} joined with your code ${code} so far. Families are signing up every day now that we're live, and we're aiming for at least ${target} au pairs from each founding partner agency, so they have plenty of your candidates to choose from. I'd like to help you get there.`
+      : `Thank you for joining ${APP_NAME}. Your agency is set up with the code ${code}, but none of your au pairs are on it yet, so the families signing up every day can't see them. We're aiming for at least ${target} au pairs from each founding partner agency, and I'd like to help you get there.`, '',
     "As a one-time free help, we'll do the uploading for you:",
     '1. Send me a simple list, as a spreadsheet or just in an email: the name and email of each au pair (or family) who agreed to join, and whether they are an au pair or a family.',
     `2. We invite each of them in your name, tagged to your agency, so families see "Prepared by ${name}" on their profile.`,
@@ -338,7 +342,7 @@ export const agencyUploadOfferEmail = ({ name, code, signup = null, aupairs = 0,
     "It takes you about 10 minutes and costs nothing. If a full list is too much right now, send me the candidates you have ready and we'll start with those.", '',
     signup ? `Your agency page is ready for you here: ${signup}\n` : null,
     onePager ? `There's a one-page overview of how it works below, and as a PDF here: ${onePager}\n` : null,
-    `The agencies with the most finished profiles on 23 November are named in our launch ads, so the sooner your candidates are on, the better.`, '',
+    'The au pairs families see first get the first likes and chats, so the sooner your candidates are on, the better.', '',
     'Could you send me your list this week?', '',
     'Warm regards,',
     'Badji', `Co-founder & Partnerships, ${APP_NAME}`].filter((x) => x != null).join('\n'),
