@@ -824,7 +824,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     const { email, password } = req.body || {};
     const user = db.prepare('SELECT * FROM users WHERE lower(trim(email)) = ?').get(normEmail(email));
     if (!user || !verifyPassword(String(password || ''), user.password_hash)) throw new HttpError(401, 'Wrong email or password.');
-    if (user.suspended) throw forbidden('This account is suspended. Contact support.');
+    if (liftIfDue(user).suspended) throw forbidden('This account is suspended. Contact support.');
     const s = createSession(db, user.id);
     setCookie(res, s.token);
     return { user: { ...publicUser(user, user), email: user.email, email_verified: !!user.email_verified }, token: s.token };
@@ -851,7 +851,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       return { user: { ...publicUser(u, u), email: u.email, email_verified: !!u.email_verified }, token: s.token };
     };
     if (user) {
-      if (user.suspended) throw forbidden('This account is suspended. Contact support.');
+      if (liftIfDue(user).suspended) throw forbidden('This account is suspended. Contact support.');
       // Apple or Google confirmed the address, so there's no code to type.
       if (!user.email_verified && email && normEmail(user.email) === email) {
         db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(user.id);
@@ -1977,21 +1977,23 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
   // - runContactScan (at start-up, then hourly) checks every profile's text and every photo not checked yet,
   //   replaces what it finds with "[contact removed]" and removes flagged photos.
   // - First offence (refused or found): a warning in the app, by notification and by email, from Badji.
-  // - Offence after a warning: the account is suspended at once and deleted CONTACT_DELETE_DAYS (7) later. A member
-  //   who is refused again within CONTACT_COOLOFF_MIN (15) minutes of the warning gets two more tries before that,
-  //   so someone fixing a profile they just got a warning about isn't suspended for one slip.
-  // - Admin → Contact details is a log, with Restore (lifts a suspension) and Delete now.
-  // Demo and test accounts are only refused, never warned, suspended or deleted.
-  const CONTACT_DELETE_DAYS = Number(process.env.CONTACT_DELETE_DAYS ?? 7);
+  // - Later offences climb CONTACT_LADDER (Badji, 2 Dec 2026): 2nd a 2-week suspension, 3rd and 4th 4 weeks each,
+  //   5th a permanent ban (the account stays suspended, so its email can't sign up again). users.contact_level is the
+  //   number of offences so far, contact_level_at when the last one was sanctioned. Suspensions end by themselves.
+  //   In the CONTACT_COOLOFF_MIN (15) minutes after a warning or the end of a suspension, two more refusals are free,
+  //   so someone fixing their profile isn't sanctioned for one slip.
+  // - Admin → Contact details is a log, with Lift (ends a suspension or ban now) and Delete account.
+  // Demo and test accounts are only refused, never warned or suspended.
+  const CONTACT_LADDER = { 2: 14, 3: 28, 4: 28, 5: 'ban' };
   const CONTACT_COOLOFF_MIN = 15;
+  const nextStep = (level) => { const n = CONTACT_LADDER[Math.min(level + 1, 5)]; return n === 'ban' ? 'a permanent ban' : `a ${n / 7}-week suspension`; };
   const CONTACT_REFUSED = "Contact details aren't allowed on PairMundo. Please remove {what} from {field} and save again.";
   const CHAT_REFUSED = "Contact details can't be shared in messages on PairMundo until you have confirmed a placement together. Please remove {what} and send it again.";
   const PHOTO_REFUSED = "This photo shows contact details ({what}). PairMundo profiles can't show phone numbers, emails, links or social media handles. Please choose a different photo.";
-  const SUSPENDED_NOW = 'Your account has been suspended for sharing contact details again after a warning. Check your email.';
+  const SUSPENDED_NOW = 'Your account has been suspended for sharing contact details again. Check your email.';
   const admins = () => db.prepare("SELECT id FROM users WHERE role = 'admin'").all();
   const exempt = (u) => !['aupair', 'family'].includes(u.role) || !!u.demo || !!u.test_account;
   const sqlTime = (s) => Date.parse(`${String(s).replace(' ', 'T')}${/Z|[+-]\d\d:?\d\d$/.test(s) ? '' : 'Z'}`);
-  const deleteOn = (u) => new Date(sqlTime(u.contact_suspended_at) + CONTACT_DELETE_DAYS * 86400000);
   const dayName = (d) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 
   const CONTACT_IMAGE = 'keep-it-on-pairmundo.jpg';
@@ -2003,7 +2005,7 @@ ${items.map((r) => `• ${r}`).join('\n')}
 
 To keep everyone safe, families and au pairs get to know each other through PairMundo. Profiles, photos and messages can't carry phone numbers, email addresses, links or social media handles. Once you have confirmed a placement together, you can share your details in the chat.
 
-Your profile is still live. Please don't try again: next time, your account will be suspended and then deleted.
+Your profile is still live. Please don't try again: next time, your account will be suspended for 2 weeks, then for 4 weeks, and after that it will be banned for good.
 
 Thanks for understanding,
 Badji
@@ -2038,45 +2040,66 @@ PairMundo`;
       .run(CONTACT_WARNING_SUBJECT, contactWarningText(u, detail), '#/profile', CONTACT_IMAGE, JSON.stringify({ contact_warning: true, user_id: u.id }), 1, 1).lastInsertRowid);
     db.prepare('INSERT INTO admin_message_recipients (message_id, user_id) VALUES (?,?)').run(mid, u.id);
     notify(u.id, 'moderation', detail.how === 'removed'
-      ? 'We removed contact details from your profile. Please read our message: doing it again gets your account suspended and deleted.'
-      : 'Contact details are not allowed on PairMundo. Please read our message: doing it again gets your account suspended and deleted.', {}, '#/profile');
+      ? 'We removed contact details from your profile. Please read our message: doing it again gets your account suspended.'
+      : 'Contact details are not allowed on PairMundo. Please read our message: doing it again gets your account suspended.', {}, '#/profile');
+    db.prepare("UPDATE users SET contact_level = 1, contact_level_at = datetime('now') WHERE id = ?").run(u.id);
     drainWarnings();
   };
-  const suspend = (u, items) => {
-    db.prepare("UPDATE users SET suspended = 1, contact_suspended_at = datetime('now') WHERE id = ?").run(u.id);
+  /** The sanction for offence number `level` (2 and up): a suspension that ends by itself, or a ban. */
+  const sanction = (u, level, items) => {
+    const step = CONTACT_LADDER[Math.min(level, 5)];
+    const ban = step === 'ban';
+    db.prepare(`UPDATE users SET suspended = 1, contact_level = ?, contact_level_at = datetime('now'), contact_suspended_at = datetime('now'),
+      contact_suspended_until = ${ban ? 'NULL' : "datetime('now', ?)"} WHERE id = ?`).run(...(ban ? [level, u.id] : [level, `+${step} days`, u.id]));
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
-    const after = getUser(u.id);
-    const when = dayName(deleteOn(after));
-    for (const a of admins()) notify(a.id, 'moderation', "{name}'s account was suspended for sharing contact details again after a warning. It will be deleted on {date} unless you restore it.", { name: u.name, date: when }, '#/admin/contacts');
+    const until = ban ? null : dayName(new Date(Date.now() + step * 86400000));
+    for (const a of admins()) {
+      notify(a.id, 'moderation', ban ? "{name}'s account is banned: offence {n} for sharing contact details." : "{name}'s account is suspended until {date}: offence {n} for sharing contact details.",
+        { name: u.name, n: level, date: until }, '#/admin/contacts');
+    }
     if (u.email_verified) {
-      mailer(contactMail(u, 'Your PairMundo account is suspended', `Hi ${firstName(u.name) || 'there'},
+      mailer(contactMail(u, ban ? 'Your PairMundo account is banned' : 'Your PairMundo account is suspended', `Hi ${firstName(u.name) || 'there'},
 
-We warned you that contact details aren't allowed on PairMundo, and you shared them again:
+Contact details aren't allowed on PairMundo, and you shared them again:
 ${items.map((r) => `• ${r}`).join('\n')}
 
-Your account is suspended, and it will be deleted on ${when}. If you think this is a mistake, reply to this email before then.
+${ban ? 'This was your fifth time, so your account is now banned for good. You can no longer sign in, and this email address can\'t be used for a new account.'
+    : `This is offence number ${level}, so your account is suspended until ${until}. You can't sign in or be seen until then; after that it opens again by itself. Next time it will be ${nextStep(level)}.`}
+
+If you think this is a mistake, reply to this email.
 
 Badji
 PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.message));
     }
+    return ban ? 'banned' : 'suspended';
   };
-  /** One offence. The first is a warning; one after a warning suspends the account. Returns 'warning' | 'suspended' | 'attempt'. */
+  /** Ends a contact-details suspension whose time is up. Returns the user as it is now. */
+  const liftIfDue = (u) => {
+    if (!u?.suspended || !u.contact_suspended_until || sqlTime(u.contact_suspended_until) > Date.now()) return u;
+    db.prepare("UPDATE users SET suspended = 0, contact_suspended_until = NULL, contact_suspended_at = NULL, contact_level_at = datetime('now') WHERE id = ?").run(u.id);
+    notify(u.id, 'moderation', 'Your account is open again. Please keep contact details off PairMundo: next time it will be {next}.', { next: nextStep(u.contact_level) }, '#/profile');
+    return getUser(u.id);
+  };
+  const runContactLifts = () => {
+    const due = db.prepare("SELECT * FROM users WHERE suspended = 1 AND contact_suspended_until IS NOT NULL AND contact_suspended_until <= datetime('now')").all();
+    for (const u of due) liftIfDue(u);
+    return due.length;
+  };
+  /** One offence. The first is a warning; later ones climb the ladder. Returns 'warning' | 'suspended' | 'banned' | 'attempt'. */
   const contactOffense = (user, source, items, how) => {
-    const u = getUser(user.id);
+    const u = liftIfDue(getUser(user.id));
     if (!u) return 'attempt';
     const attempt = () => db.prepare("INSERT INTO contact_strikes (user_id, kind, source, detail) VALUES (?, 'attempt', ?, ?)").run(u.id, source, items.join(' · ').slice(0, 500));
     if (exempt(u)) { attempt(); return 'attempt'; }
-    const warning = db.prepare("SELECT * FROM contact_strikes WHERE user_id = ? AND kind = 'warning' ORDER BY id DESC LIMIT 1").get(u.id);
-    if (!warning) { warn(u, source, { how, items }); return 'warning'; }
+    if (!u.contact_level) { warn(u, source, { how, items }); return 'warning'; }
     attempt();
     if (u.suspended) return 'attempt';
-    const since = db.prepare("SELECT COUNT(*) n FROM contact_strikes WHERE user_id = ? AND kind = 'attempt' AND id > ?").get(u.id, warning.id).n;
-    if (sqlTime(warning.created_at) > Date.now() - CONTACT_COOLOFF_MIN * 60000 && since < 3) return 'attempt';
-    suspend(u, items);
-    return 'suspended';
+    const since = db.prepare("SELECT COUNT(*) n FROM contact_strikes WHERE user_id = ? AND kind = 'attempt' AND created_at >= ?").get(u.id, u.contact_level_at).n;
+    if (sqlTime(u.contact_level_at) > Date.now() - CONTACT_COOLOFF_MIN * 60000 && since < 3) return 'attempt';
+    return sanction(u, u.contact_level + 1, items);
   };
   const what = (lang, hits) => [...new Set(hits.map((h) => translate(lang, KIND_LABEL[h.kind])))].join(', ') + ` (“${hits[0].match}”)`;
-  const refusal = (u, outcome, message) => (outcome === 'suspended' ? new HttpError(403, translate(u.lang || 'en', SUSPENDED_NOW), 'suspended') : new HttpError(400, message, 'contact_details'));
+  const refusal = (u, outcome, message) => (['suspended', 'banned'].includes(outcome) ? new HttpError(403, translate(u.lang || 'en', SUSPENDED_NOW), 'suspended') : new HttpError(400, message, 'contact_details'));
   /** Throws if what a member is about to save in their profile has contact details. */
   const refuseContacts = (u, fields) => {
     for (const [field, text] of fields) {
@@ -2185,40 +2208,26 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
         if (!removed.length) continue;
         cleaned++;
         const outcome = contactOffense(u, photo ? 'photo' : 'text', removed, 'removed');
-        if (outcome === 'warning') warned++; else if (outcome === 'suspended') suspended++;
+        if (outcome === 'warning') warned++; else if (['suspended', 'banned'].includes(outcome)) suspended++;
       }
       Object.assign(lastScan, { at: new Date().toISOString(), cleaned, warned, suspended });
       if (cleaned) console.log(`Contact scan: cleaned ${cleaned} profiles, warned ${warned}, suspended ${suspended}.`);
     } finally { lastScan.running = false; }
     return lastScan;
   };
-  /** Deletes accounts suspended for contact details once their grace period is over. */
-  const runContactDeletions = async () => {
-    const due = db.prepare('SELECT * FROM users WHERE suspended = 1 AND contact_suspended_at IS NOT NULL').all().filter((u) => deleteOn(u) <= new Date());
-    for (const u of due) await deleteForContacts(u);
-    return due.length;
-  };
   const deleteForContacts = async (u) => {
     deleteAccount(u);
-    console.log(`Deleted account ${u.id} for sharing contact details after a warning.`);
-    if (u.email_verified) {
-      await mailer(contactMail(u, 'Your PairMundo account has been deleted', `Hi ${firstName(u.name) || 'there'},
-
-We warned you that contact details aren't allowed on PairMundo, and that sharing them again would get your account deleted. You shared them again, so we have deleted your PairMundo account.
-
-Badji
-PairMundo`, false)).catch((e) => console.error('Deletion email failed:', e.message));
-    }
+    console.log(`Deleted account ${u.id} (contact details).`);
   };
   app.runContactScan = runContactScan;
-  app.runContactDeletions = runContactDeletions;
+  app.runContactLifts = runContactLifts;
 
   // The admin's log, with overrides.
   const memberView = (u) => ({ id: u.id, name: u.name, role: u.role, country: u.country, email: u.email });
   api.get('/admin/contacts', requireRole('admin'), wrap(() => ({
-    auto: { photo_check: !!moderator, delete_days: CONTACT_DELETE_DAYS, last_scan: { ...lastScan }, photo_scan: { ...photoScan } },
+    auto: { photo_check: !!moderator, ladder: CONTACT_LADDER, last_scan: { ...lastScan }, photo_scan: { ...photoScan } },
     suspended: db.prepare('SELECT * FROM users WHERE suspended = 1 AND contact_suspended_at IS NOT NULL ORDER BY contact_suspended_at DESC').all()
-      .map((u) => ({ user: memberView(u), suspended_at: u.contact_suspended_at, delete_on: deleteOn(u).toISOString(),
+      .map((u) => ({ user: memberView(u), level: u.contact_level, suspended_at: u.contact_suspended_at, until: u.contact_suspended_until, banned: !u.contact_suspended_until,
         attempts: db.prepare("SELECT source, detail, created_at FROM contact_strikes WHERE user_id = ? AND kind = 'attempt' ORDER BY id DESC LIMIT 5").all(u.id) })),
     warned: db.prepare(`SELECT s.created_at, s.source, s.email_status, s.detail, u.id, u.name, u.role, u.country FROM contact_strikes s JOIN users u ON u.id = s.user_id
         WHERE s.kind = 'warning' ORDER BY s.id DESC LIMIT 100`).all().map((w) => ({ ...w, detail: warningDetail(w) })),
@@ -2228,11 +2237,11 @@ PairMundo`, false)).catch((e) => console.error('Deletion email failed:', e.messa
   })));
   api.post('/admin/contacts/scan', requireRole('admin'), wrap(async () => runContactScan()));
   api.post('/admin/contacts/emails/resume', requireRole('admin'), wrap(() => { drainWarnings(); return { ok: true }; }));
-  // Lifts a suspension for contact details. Their warning stays, so a next offence suspends them again.
+  // Ends a suspension or ban for contact details now. Their offences stay counted, so the next one climbs the ladder.
   api.post('/admin/contacts/:id/restore', requireRole('admin'), wrap((req) => {
     const u = getUser(req.params.id);
     if (!u?.contact_suspended_at) throw notFound();
-    db.prepare('UPDATE users SET suspended = 0, contact_suspended_at = NULL WHERE id = ?').run(u.id);
+    db.prepare("UPDATE users SET suspended = 0, contact_suspended_at = NULL, contact_suspended_until = NULL, contact_level_at = datetime('now') WHERE id = ?").run(u.id);
     return { ok: true };
   }));
   api.post('/admin/contacts/:id/delete', requireRole('admin'), wrap(async (req) => {
@@ -3879,8 +3888,8 @@ PairMundo`, false)).catch((e) => console.error('Deletion email failed:', e.messa
     if (!sets.length) throw bad('Nothing to change.');
     db.prepare(`UPDATE users SET ${sets.map((k) => `${map[k]} = ?`).join(', ')} WHERE id = ?`).run(...sets.map((k) => (req.body[k] ? 1 : 0)), u.id);
     if (req.body.suspended) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
-    // Lifting a suspension by hand also stops an automatic deletion for contact details.
-    if ('suspended' in req.body && !req.body.suspended) db.prepare('UPDATE users SET contact_suspended_at = NULL WHERE id = ?').run(u.id);
+    // Lifting a suspension by hand also ends a contact-details suspension or ban.
+    if ('suspended' in req.body && !req.body.suspended) db.prepare('UPDATE users SET contact_suspended_at = NULL, contact_suspended_until = NULL WHERE id = ?').run(u.id);
     if (sets.some((k) => !['suspended', 'test_account'].includes(k) && req.body[k])) notify(u.id, 'verification', 'Your profile has a new verification badge.', {}, '#/profile');
     if (req.body.id_verified) checkProfileReward(u.id);
     const after = getUser(u.id);

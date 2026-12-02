@@ -947,7 +947,7 @@ CREATE TABLE IF NOT EXISTS guide_state (
 );
 -- Contact details (phone, email, links, handles) members put in their profile, photos or messages, which PairMundo
 -- doesn't allow (contacts.js). kind: warning (a first offence: refused, or found by the automatic scan and removed) |
--- attempt (any offence after that). An offence after a warning suspends the account (users.contact_suspended_at).
+-- attempt (any refusal after that). Later offences suspend, then ban, the account (users.contact_level, app.js).
 CREATE TABLE IF NOT EXISTS contact_strikes (
   id INTEGER PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -1188,6 +1188,20 @@ export function openDb(file = process.env.DB_FILE || 'data/aupair.db') {
   // Job applications for roles in several cities say which one.
   // When an account was suspended for sharing contact details after a warning; it is deleted some days later (app.js).
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'contact_suspended_at')) db.exec('ALTER TABLE users ADD COLUMN contact_suspended_at TEXT');
+  // How many contact-details offences someone has (1 is the warning), when the last was sanctioned, and when a
+  // suspension for them ends (null with contact_suspended_at set: banned). Accounts suspended under the first rule
+  // (deleted after 7 days) move to the ladder as a second offence: 2 weeks from when they were suspended.
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'contact_level')) {
+    db.exec(`ALTER TABLE users ADD COLUMN contact_level INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE users ADD COLUMN contact_level_at TEXT;
+      ALTER TABLE users ADD COLUMN contact_suspended_until TEXT;`);
+    // A very old database may lack the suspended column; it then has nothing to move over.
+    if (db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'suspended')) db.exec(`
+      UPDATE users SET contact_level = 1, contact_level_at = (SELECT MAX(created_at) FROM contact_strikes s WHERE s.user_id = users.id AND s.kind = 'warning')
+        WHERE id IN (SELECT user_id FROM contact_strikes WHERE kind = 'warning');
+      UPDATE users SET contact_level = 2, contact_level_at = contact_suspended_at, contact_suspended_until = datetime(contact_suspended_at, '+14 days')
+        WHERE suspended = 1 AND contact_suspended_at IS NOT NULL;`);
+  }
   if (!db.prepare('PRAGMA table_info(job_applications)').all().some((c) => c.name === 'location')) db.exec('ALTER TABLE job_applications ADD COLUMN location TEXT');
   return db;
 }
