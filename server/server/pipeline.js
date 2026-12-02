@@ -643,7 +643,7 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
     let user = db.prepare('SELECT * FROM users WHERE lower(trim(email)) = ?').get(email);
     if (user && user.role !== 'partner_manager') throw new HttpError(409, 'That email already has a member, agency or admin account. Use their work email.');
     if (!user) {
-      const id = db.prepare("INSERT INTO users (email, password_hash, role, name, country) VALUES (?,?, 'partner_manager', ?, ?)")
+      const id = db.prepare("INSERT INTO users (email, password_hash, role, name, country, welcomed_at) VALUES (?,?, 'partner_manager', ?, ?, datetime('now'))")
         .run(email, hashPassword(randomBytes(24).toString('hex')), name, countryCode(b.country)).lastInsertRowid;
       user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
     }

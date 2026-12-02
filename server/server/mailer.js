@@ -179,13 +179,17 @@ const accountInviteHtml = (lang, { kind, role, email, link, leaveUrl, linkDays, 
  * full URL); cta is { label, link }. placement 'bottom' is for one-to-one partner emails: the words read like a plain
  * personal email and the picture (a one-pager or guide) is embedded under them, linking to the full PDF.
  */
-export const withMedia = (mail, { image, alt = '', cta = null, base = 'https://pairmundo.com', lang = 'en', placement = 'top', link = null, caption = null }) => {
+export const withMedia = (mail, { image, alt = '', cta = null, base = 'https://pairmundo.com', lang = 'en', placement = 'top', link = null, caption = null, signature = false }) => {
   const BLUE = '#3b5bdb'; const INK = '#2b2a33'; const SERIF = "Georgia, 'Times New Roman', serif";
   const SANS = "-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
   const root = base.replace(/\/$/, '');
   const src = /^https?:/.test(image) ? image : `${root}/media/email/${image}`;
   const linkify = (x) => esc(x).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" style="color:${BLUE};word-break:break-all">${u}</a>`);
-  const paras = mail.text.split(/\n{2,}/).map((p) => `<p style="margin:0 0 14px;font:16px/1.5 ${SANS};color:${INK}">${linkify(p).replace(/\n/g, '<br>')}</p>`).join('');
+  // signature: the text ends with Badji's sign-off, shown in HTML as his branded signature (icon, title, app banner).
+  const blocks = mail.text.split(/\n{2,}/);
+  const signoff = signature ? blocks.pop() : null;
+  const paras = blocks.map((p) => `<p style="margin:0 0 14px;font:16px/1.5 ${SANS};color:${INK}">${linkify(p).replace(/\n/g, '<br>')}</p>`).join('')
+    + (signoff ? badjiSignature(root, signoff.split('\n').slice(0, -2)) : '');
   const button = cta ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:6px auto 18px"><tr><td align="center" bgcolor="${BLUE}" style="border-radius:999px">
       <a href="${esc(cta.link)}" style="display:inline-block;padding:15px 32px;font:700 16px/1.2 ${SANS};color:#fff;text-decoration:none;border-radius:999px">${esc(cta.label)} &rarr;</a></td></tr></table>` : '';
   const html = `<!doctype html><html lang="${esc(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(mail.subject)}</title></head>
@@ -203,6 +207,153 @@ ${placement === 'bottom'
   <tr><td bgcolor="#ffffff" style="background:#fff;border-radius:0 0 20px 20px;padding:26px 28px 14px">${button}${paras}${button}</td></tr>`}
 </table></td></tr></table></body></html>`;
   return { ...mail, html };
+};
+
+/**
+ * Badji's branded signature for partner emails: the greeting line ("Welcome aboard,"), then the app icon beside his
+ * first name and title, and the app banner under it. The same look as the signature he pastes into his own emails.
+ */
+const badjiSignature = (root, greeting = []) => {
+  const SANS = "-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+  return `${greeting.length ? `<p style="margin:6px 0 12px;font:16px/1.5 ${SANS};color:#2b2a33">${greeting.map(esc).join('<br>')}</p>` : ''}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 8px;font:13px/1.45 ${SANS};color:#2d3557"><tr>
+  <td valign="top" style="padding-right:12px"><img src="${root}/media/email/icon.png" width="48" height="48" alt="PairMundo" style="display:block;border:0;border-radius:12px"></td>
+  <td valign="top" style="border-left:3px solid #f3c94f;padding-left:12px"><div style="font-size:16px;font-weight:bold;color:#1f2a5c">Badji</div>
+    <div>Co-founder &amp; Partnerships, <b style="color:#3b5bdb">${esc(APP_NAME)}</b></div>
+    <div style="margin-top:2px">🌍 <a href="https://pairmundo.com" style="color:#3b5bdb;text-decoration:none;font-weight:bold">pairmundo.com</a></div></td></tr>
+  <tr><td colspan="2" style="padding-top:10px"><a href="https://pairmundo.com"><img src="${root}/media/email/signature-banner.png" width="440" alt="The PairMundo app: swipe, match, welcome your au pair" style="display:block;width:100%;max-width:440px;height:auto;border:0;border-radius:14px"></a></td></tr></table>`;
+};
+
+/**
+ * The onboarding email every new account gets once its email is confirmed (or straight away when Apple, Google or a
+ * personal link already proved it). One per kind of account, each with its next steps:
+ *   aupair, family   designed and in their language: banner, the app, 3 steps and a button to their profile
+ *   agency           English, a personal letter from Badji with his signature and the agency guide embedded below
+ *                    (status 'joining' when it waits for its agency's owner to approve the login)
+ *   ambassador       English, how to share the code and earn; distributor is the flyer delivery version
+ * The text is the plain-text version for mail apps that don't show HTML.
+ */
+export const welcomeEmail = (lang, { role, kind = null, name, contact = null, code = null, agency = null, status = null, base = 'https://pairmundo.com' }) => {
+  const root = base.replace(/\/$/, '');
+  const first = String(name || '').trim().split(/\s+/)[0] || '';
+  if (role === 'aupair' || role === 'family') return memberWelcome(lang, { role, first, root });
+  // An agency account carries the agency's name: greet the contact person when we know them, else the team.
+  const contactFirst = String(contact || '').trim().split(/\s+/)[0];
+  const hello = role === 'agency' ? (contactFirst ? `Hello ${contactFirst},` : `Hello ${String(name || '').trim() || 'there'} team,`) : first ? `Hello ${first},` : 'Hello,';
+  const sign = ['Welcome aboard,', 'Badji', `Co-founder & Partnerships, ${APP_NAME}`].join('\n');
+  if (role === 'agency') {
+    const page = `${root}/#/agency`;
+    const text = status === 'joining' ? [hello,
+      `Welcome to ${APP_NAME}! Your login is made, and your request to join ${agency || 'your agency'} is with the person who runs its agency page. As soon as they approve it, you'll see the agency's au pairs, families and matches, and you can invite people in its name.`,
+      'Nothing to do in the meantime. If it takes more than a day or two, give them a nudge, or just reply to this email and I will help.',
+      `Your agency page: ${page}`,
+      sign]
+      : [hello,
+        `Welcome to ${APP_NAME}! ${code ? `Your agency is set up with the code ${code}.` : 'Your agency page is ready.'} Families are signing up every day, so here is how to get your candidates in front of them this week:`,
+        [`1. Share your code${code ? ` ${code}` : ''} with your au pairs and families. They type it when they create their free account, or use your link, which fills it in for them${code ? `: ${root}/?ref=${encodeURIComponent(code)}` : '.'}`,
+          '2. Or invite them by email from your agency page. Each one gets a link to a free account and joins your agency when they sign up.',
+          '3. Choose who sees whom, and follow each family from first match to placed, with your own private notes.'].join('\n'),
+        `Phone numbers, emails and social handles stay out of profiles and chats until a placement is confirmed, so your families and au pairs stay with you.`,
+        "Short on time? Send me a simple list of names and emails and we'll invite them for you, free. The guide below shows how to set up profiles that get matched fast.",
+        `Open your agency page: ${page}`,
+        'Any question at all, just reply to this email.',
+        sign];
+    return withMedia({ subject: status === 'joining' ? `Welcome to ${APP_NAME}: your login is waiting for approval` : `Welcome to ${APP_NAME}, ${String(name || '').trim() || 'partner'}: your agency page is ready`, text: text.join('\n\n') },
+      { image: 'agency-profile-guide.jpg', alt: 'PairMundo profile guide for agencies', placement: 'bottom', base: root, signature: true,
+        link: `${root}/media/PairMundo-profile-guide-for-agencies.pdf`, caption: 'Open the full guide (PDF)' });
+  }
+  // Ambassadors and flyer distributors.
+  const page = `${root}/#/ambassador`;
+  const text = kind === 'distributor' ? [hello,
+    `Welcome to ${APP_NAME}, and thank you for delivering our flyers! Your page is ready. Here is how it works:`,
+    ['1. Before each round, check the area on your page.', '2. After each delivery, add how many flyers you delivered and where. We approve it and it counts towards your pay.',
+      '3. Families who join through your flyers show up on your page, with what you have earned and what is still to be paid.'].join('\n'),
+    `Open your page: ${page}`, 'Any question at all, just reply to this email.', sign]
+    : [hello,
+      `Welcome to ${APP_NAME}! ${code ? `Your ambassador code is ${code}.` : 'Your ambassador page is ready.'} Every au pair and family who joins with it counts for you. Here is how to get started:`,
+      [`1. Share your code${code ? ` ${code}` : ''}, or your link, which fills it in for people${code ? `: ${root}/?ref=${encodeURIComponent(code)}` : '.'}`,
+        '2. Post it where au pairs and host families talk: your Instagram, Facebook groups, WhatsApp and your au pair meetups.',
+        '3. Watch the people you bring and what you have earned on your page.'].join('\n'),
+      `Open your page: ${page}`, 'Any question at all, just reply to this email.', sign];
+  return withMedia({ subject: kind === 'distributor' ? `Welcome to ${APP_NAME}: your flyer delivery page is ready` : `Welcome to ${APP_NAME}${code ? `: your code ${code} is ready` : ''}`, text: text.join('\n\n') },
+    { image: 'swipe-match-chat.jpg', alt: 'Swipe, match and chat in the PairMundo app', placement: 'bottom', base: root, signature: true });
+};
+
+/** The designed welcome for au pairs and families (see welcomeEmail), in their language. */
+const memberWelcome = (lang, { role, first, root }) => {
+  const v = { app: APP_NAME, name: first };
+  const au = role === 'aupair';
+  const link = `${root}/#/profile`;
+  const steps = au
+    ? ['Add a smiling photo and a few lines about yourself. Families can only like au pairs with a photo and a few words.',
+      'Tell families about your childcare experience, your languages and when you can start.',
+      "Swipe through host families. When you like each other, it's a match and you can chat."]
+    : ['Add a photo of your family and a few lines about your home and the help you need. Au pairs can only like families with a photo and a few words.',
+      "Tell au pairs when you'd like them to start, the languages you speak and the weekly hours.",
+      "Swipe through au pairs. When you like each other, it's a match and you can chat."];
+  const tip = au ? t(lang, '{app} is free for au pairs.', v) : t(lang, 'Profiles with a few photos get the most likes.', v);
+  const safety = 'For your safety, keep your chats on {app} until you have met on a video call.';
+  const subject = t(lang, au ? "Welcome to {app}! Let's find your host family" : "Welcome to {app}! Let's find your au pair", v);
+  const hi = first ? t(lang, 'Hi {name},', v) : t(lang, 'Hi!', v);
+  const intro = t(lang, 'Welcome to {app}! Your account is ready. Three quick steps and you can start matching:', v);
+  const text = [hi, intro, steps.map((x, i) => `${i + 1}. ${t(lang, x, v)}`).join('\n'), `${t(lang, 'Finish my profile', v)}: ${link}`, tip, t(lang, safety, v),
+    `${t(lang, 'Welcome aboard,', v)}\nBadji\n${t(lang, 'Co-founder & Partnerships, {app}', v)}`, t(lang, 'You got this email because you created a {app} account.', v)].join('\n\n');
+
+  const BLUE = '#3b5bdb'; const INK = '#2b2a33'; const MUTED = '#6b7286'; const SERIF = "Georgia, 'Times New Roman', serif";
+  const SANS = "-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+  const img = (f) => `${esc(root)}/media/email/${f}`;
+  const headline = t(lang, au ? 'Your host family could be one swipe away' : 'Your au pair could be one swipe away', v);
+  const button = (bg, fg) => `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 auto"><tr><td align="center" bgcolor="${bg}" style="border-radius:999px">
+      <a href="${esc(link)}" style="display:inline-block;padding:16px 34px;font:700 17px/1.2 ${SANS};color:${fg};text-decoration:none;border-radius:999px">${th(lang, 'Finish my profile', v)} &rarr;</a></td></tr></table>`;
+  const step = (n, x) => `<tr><td width="44" valign="top" style="padding:0 0 14px"><div style="width:32px;height:32px;line-height:32px;border-radius:16px;background:#edf2ff;color:${BLUE};font:700 15px/32px ${SANS};text-align:center">${n}</div></td>
+      <td valign="top" style="padding:5px 0 14px;font:16px/1.45 ${SANS};color:${INK}">${th(lang, x, v)}</td></tr>`;
+  const feature = (emoji, title, x) => `<td width="33%" valign="top" style="padding:0 8px;text-align:center">
+      <div style="font-size:26px;line-height:1">${emoji}</div><div style="font:600 17px/1.3 ${SERIF};color:${INK};padding:6px 0 4px">${th(lang, title, v)}</div>
+      <div style="font:14px/1.45 ${SANS};color:${MUTED}">${th(lang, x, v)}</div></td>`;
+  const html = `<!doctype html><html lang="${esc(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light"><title>${esc(subject)}</title></head>
+<body style="margin:0;padding:0;background:#edf1fd">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${esc(intro)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#edf1fd"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px">
+  <tr><td style="padding:0 4px 18px"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td><img src="${img('icon.png')}" width="40" height="40" alt="" style="display:block;border:0;border-radius:10px"></td>
+    <td style="padding-left:10px;font:600 24px/1 ${SERIF};color:${BLUE}">${esc(APP_NAME)}</td></tr></table></td></tr>
+
+  <tr><td bgcolor="${BLUE}" style="background:${BLUE};background-image:linear-gradient(180deg,#3b5bdb,#4563e3);border-radius:24px 24px 0 0;padding:36px 32px 26px;text-align:center">
+    <div style="display:inline-block;background:rgba(255,255,255,.18);color:#fff;border-radius:999px;padding:6px 14px;font:600 13px/1.2 ${SANS};letter-spacing:.3px">${th(lang, 'Welcome aboard 🎉', v)}</div>
+    <h1 style="margin:16px 0 10px;font:600 34px/1.15 ${SERIF};color:#fff">${esc(headline)}</h1>
+    <p style="margin:0 auto 24px;max-width:440px;font:17px/1.5 ${SANS};color:#e5eaff">${esc(intro)}</p>
+    ${button('#ffffff', BLUE)}
+  </td></tr>
+  <tr><td bgcolor="#4563e3" style="background:#4563e3;border-radius:0 0 24px 24px;overflow:hidden;line-height:0">
+    <img src="${img(au ? 'hero-aupair.jpg' : 'hero-family.jpg')}" width="600" alt="${th(lang, 'The PairMundo app: profiles with a match score, and buttons to like or super like', v)}" style="display:block;width:100%;max-width:600px;height:auto;border:0;border-radius:0 0 24px 24px">
+  </td></tr>
+
+  <tr><td style="padding:22px 0 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="background:#fff;border-radius:20px">
+    <tr><td style="padding:26px 28px 12px">
+      <p style="margin:0 0 6px;font:16px/1.5 ${SANS};color:${INK}">${esc(hi)}</p>
+      <h2 style="margin:10px 0 14px;font:600 22px/1.2 ${SERIF};color:${INK}">${th(lang, '3 quick steps', v)}</h2>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${steps.map((x, i) => step(i + 1, x)).join('')}</table>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:6px"><tr><td style="background:#fff4e6;border-radius:12px;padding:12px 14px;font:15px/1.45 ${SANS};color:#7a4a00">✨ <strong>${esc(tip)}</strong></td></tr></table>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:10px"><tr><td style="background:#ebfbee;border-radius:12px;padding:12px 14px;font:15px/1.45 ${SANS};color:#2b6a3a">🔒 ${th(lang, safety, v)}</td></tr></table>
+    </td></tr>
+    <tr><td style="padding:14px 0 0;line-height:0"><img src="${img('swipe-match-chat.jpg')}" width="600" alt="${th(lang, 'Swipe, match and chat in the PairMundo app', v)}" style="display:block;width:100%;max-width:600px;height:auto;border:0"></td></tr>
+    <tr><td style="padding:20px 20px 8px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+      ${feature('🔥', 'Swipe', 'Browse profiles that fit you, each with a match score.')}
+      ${feature('💚', 'Match', "Like each other and it's a match.")}
+      ${feature('💬', 'Chat and video call', 'Get to know each other before you decide.')}
+    </tr></table></td></tr>
+    <tr><td style="padding:22px 28px 30px">${button(BLUE, '#ffffff')}</td></tr>
+  </table></td></tr>
+
+  <tr><td style="padding:22px 8px 0;font:15px/1.5 ${SANS};color:${INK}">${th(lang, 'Welcome aboard,', v)}<br><strong>Badji</strong><br><span style="color:${MUTED}">${th(lang, 'Co-founder & Partnerships, {app}', v)}</span></td></tr>
+  <tr><td style="padding:22px 8px 0;font:13px/1.5 ${SANS};color:${MUTED}">
+    ${th(lang, 'Button not working? Copy this link into your browser:', v)}<br><a href="${esc(link)}" style="color:${BLUE};word-break:break-all">${esc(link)}</a><br><br>
+    ${th(lang, 'You got this email because you created a {app} account.', v)}
+  </td></tr>
+</table></td></tr></table></body></html>`;
+  return { subject, text, html };
 };
 
 /** Asks a family an au pair looked after children for to review them; answering takes a free account on that email. */

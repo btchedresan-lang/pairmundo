@@ -8,7 +8,7 @@ import { scoreMatch, checkCompliance, ageOn } from './matching.js';
 import { LEGACY_CRITERIA, PROGRAMS, REVIEW_CRITERIA, familyDocuments, reviewScore, placementTaskList, visaRoute } from './programs.js';
 import { buildAgreement, buildHostLetter, cleanTerms, defaultTerms, REQUIRED_TERMS } from './agreement.js';
 import { DEMO_LOGINS, isDemoEmail } from './demo.js';
-import { createMailer, withMedia, agencyFamilyInviteEmail, agencyUpdateEmail, agencyUploadOfferEmail, agencyLeadEmail, agencyNetworkInviteEmail, ambassadorInviteEmail, codeEmail, launchEmail, accountInviteEmail, profileInviteEmail, referenceEmail, teamInviteEmail, waitlistEmail } from './mailer.js';
+import { createMailer, withMedia, welcomeEmail, agencyFamilyInviteEmail, agencyUpdateEmail, agencyUploadOfferEmail, agencyLeadEmail, agencyNetworkInviteEmail, ambassadorInviteEmail, codeEmail, launchEmail, accountInviteEmail, profileInviteEmail, referenceEmail, teamInviteEmail, waitlistEmail } from './mailer.js';
 import { mountPipeline } from './pipeline.js';
 import { mountHiring } from './hiring.js';
 import { mountNearby } from './nearby.js';
@@ -175,7 +175,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
   };
   /** The full name is for the person themselves, admins, and the other side of a confirmed placement (contracts and visa papers need it). */
   const seesFullName = (viewer, u) => !!viewer && (viewer.id === u.id || viewer.role === 'admin'
-    || !!db.prepare(`SELECT 1 FROM placements WHERE status IN ('confirmed', 'active', 'completed')
+    || !!db.prepare(`SELECT 1 FROM placements WHERE status IN ('confirmed', 'active', 'completed') AND fee_hold = 0
         AND ((aupair_id = ? AND family_id = ?) OR (aupair_id = ? AND family_id = ?))`).get(viewer.id, u.id, u.id, viewer.id));
   /** The partner agency an au pair joined with, shown on their profile so families know who prepared them. */
   const agencyOf = (u) => (u.role === 'aupair' && u.ref_code
@@ -249,7 +249,10 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     };
     return blocks(a, sa, b) || blocks(b, sb, a);
   };
-  const confirmedPlacementBetween = (a, b) => !!db.prepare(`SELECT 1 FROM placements WHERE status IN ('confirmed', 'active', 'completed')
+  // A placement whose agency fee isn't paid yet (fee_hold) doesn't unlock contact details or full names until it is.
+  const confirmedPlacementBetween = (a, b) => !!db.prepare(`SELECT 1 FROM placements WHERE status IN ('confirmed', 'active', 'completed') AND fee_hold = 0
+    AND ((aupair_id = ? AND family_id = ?) OR (aupair_id = ? AND family_id = ?))`).get(a, b, b, a);
+  const heldPlacementBetween = (a, b) => db.prepare(`SELECT * FROM placements WHERE status = 'confirmed' AND fee_hold = 1
     AND ((aupair_id = ? AND family_id = ?) OR (aupair_id = ? AND family_id = ?))`).get(a, b, b, a);
   // Phone numbers, emails, links and social handles, so they can be hidden in an agency's chats.
   const HIDDEN = '[hidden until your agency confirms the placement]';
@@ -816,7 +819,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       source: i.source, ambassador: carriedReferral(i.email, role), verified: true });
     db.prepare("UPDATE account_invites SET claimed_at = datetime('now'), user_id = ? WHERE email = ?").run(user.id, i.email);
     db.prepare('UPDATE agency_family_invites SET user_id = ? WHERE email = ? AND user_id IS NULL').run(user.id, i.email);
-    claimInvite(user);
+    claimInvite(user); welcome(user);
     const s = createSession(db, user.id);
     setCookie(res, s.token);
     res.status(201);
@@ -858,7 +861,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       // Apple or Google confirmed the address, so there's no code to type.
       if (!user.email_verified && email && normEmail(user.email) === email) {
         db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(user.id);
-        checkProfileReward(user.id); claimInvite(user);
+        checkProfileReward(user.id); claimInvite(user); welcome(user);
         user = getUser(user.id);
       }
       return done(user);
@@ -873,7 +876,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     const created = createMember({ email, password: randomBytes(24).toString('base64url'), role, name, country: req.body?.country, city: req.body?.city,
       lang: pickLang(req.get('accept-language')), source: waited?.source ?? provider, ambassador, verified: true });
     db.prepare('UPDATE agency_family_invites SET user_id = ? WHERE email = ? AND user_id IS NULL').run(created.id, email);
-    claimInvite(created);
+    claimInvite(created); welcome(created);
     return done(created, 201);
   }));
 
@@ -882,7 +885,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     useCode(req.user.id, 'verify', req.body?.code);
     db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(req.user.id);
     checkProfileReward(req.user.id);
-    claimInvite(req.user);
+    claimInvite(req.user); welcome(req.user);
     return { ok: true };
   }));
 
@@ -909,7 +912,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       db.prepare('UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?').run(hashPassword(String(password)), user.id);
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
     });
-    claimInvite(user);
+    claimInvite(user); welcome(user);
     const s = createSession(db, user.id);
     setCookie(res, s.token);
     return { user: { ...publicUser(user, user), email: user.email, email_verified: true }, token: s.token };
@@ -1156,7 +1159,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     const waited = db.prepare('SELECT ref_code FROM waitlist WHERE email = ?').get(r.email);
     const user = createMember({ email: r.email, password, role: 'family', name, country, lang: pickLang(req.get('accept-language')),
       source: 'reference', ambassador: ambassadorByCode(waited?.ref_code), verified: true });
-    claimInvite(user);
+    claimInvite(user); welcome(user);
     const s = createSession(db, user.id);
     setCookie(res, s.token);
     res.status(201);
@@ -1409,7 +1412,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
   const trialDays = () => { const n = Math.floor(Number(process.env.FAMILY_TRIAL_DAYS)); return n > 0 && n <= 90 ? n : 0; };
   const activePass = (userId) => db.prepare("SELECT * FROM passes WHERE user_id = ? AND ends_at > datetime('now') ORDER BY ends_at DESC LIMIT 1").get(userId);
   // A family in an agency space that covers the pass pays the agency instead, so PairMundo doesn't charge them.
-  const needsPass = (u) => passRequired(u) && u.role === 'family' && !activePass(u.id) && !agencySpace(u)?.covers_pass;
+  const needsPass = (u) => passRequired(u) && u.role === 'family' && !activePass(u.id) && !partners.coversPass(agencySpace(u));
   const passView = (u) => {
     const p = activePass(u.id);
     return { required: passRequired(u) && u.role === 'family', active: !!p, trial: p?.source === 'trial', early: p?.source === 'early', early_bonus: earlyView(u), gift_active: p?.source === 'gift', gift: giftView(u), ends_at: p?.ends_at ?? null, days: FAMILY_PASS.days, price: FAMILY_PASS.price, web_checkout: !!checkout, product_id: FAMILY_PASS.product_id,
@@ -1994,6 +1997,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
   const CONTACT_COOLOFF_MIN = 15;
   const nextStep = (level) => { const n = CONTACT_LADDER[Math.min(level + 1, 5)]; return n === 'ban' ? 'a permanent ban' : `a ${n / 7}-week suspension`; };
   const CONTACT_REFUSED = "Contact details aren't allowed on PairMundo. Please remove {what} from {field} and save again.";
+  const CHAT_HELD = "Your placement is confirmed. Contact details unlock as soon as the agency has finished its part, and we'll let you both know. Please send this again then.";
   const CHAT_REFUSED = "Contact details can't be shared in messages on PairMundo until you have confirmed a placement together. Please remove {what} and send it again.";
   const PHOTO_REFUSED = "This photo shows contact details ({what}). PairMundo profiles can't show phone numbers, emails, links or social media handles. Please choose a different photo.";
   const SUSPENDED_NOW = 'Your account has been suspended for sharing contact details again. Check your email.';
@@ -2123,6 +2127,8 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     const hits = findContacts(text);
     if (!hits.length) return;
     const lang = sender.lang || 'en';
+    // Confirmed, but the agency's fee is still being paid: no offence, they just wait a little.
+    if (other && heldPlacementBetween(sender.id, other.id)) throw bad(translate(lang, CHAT_HELD));
     // An agency that hides contact details in its space hears about each try, as before.
     const spaces = [agencySpace(sender), other && agencySpace(other)].filter((a) => a?.mask_contacts);
     for (const a of new Map(spaces.map((x) => [x.id, x])).values()) {
@@ -2514,6 +2520,8 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
       review_criteria: REVIEW_CRITERIA[me.id === p.aupair_id ? 'family' : 'aupair'],
       // Only the family sees whether their Rematch Guarantee covers this placement.
       rematch: me.id === p.family_id ? rematchCover(p.id) : null,
+      // Confirmed, waiting for the agency's fee before contact details unlock.
+      contacts_locked: p.status === 'confirmed' && !!p.fee_hold,
       // Where the placement is and what this person does next (guide.js).
       journey: [p.aupair_id, p.family_id].includes(me.id) ? journeyFor(p, me, me.lang || 'en') : null,
     };
@@ -2760,8 +2768,11 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     db.prepare(`UPDATE placements SET ${col} = 1 WHERE id = ?`).run(p.id);
     const fresh = db.prepare('SELECT * FROM placements WHERE id = ?').get(p.id);
     if (fresh.aupair_confirmed && fresh.family_confirmed) {
-      db.prepare("UPDATE placements SET status = 'confirmed' WHERE id = ?").run(p.id);
+      // An agency fee due on this placement is collected before contact details unlock (partners.placementFees).
+      db.prepare("UPDATE placements SET status = 'confirmed', fee_hold = ? WHERE id = ?").run(partners.holdsContacts(p) ? 1 : 0, p.id);
       attachGuarantee(p.family_id);
+      // Both sides said yes: the agencies' fees for this placement are due.
+      partners.placementFees(p).catch((e) => console.error('Agency placement fee failed:', e.message));
       for (const uid of [p.aupair_id, p.family_id]) notify(uid, 'placement', 'Your placement is confirmed. Next: read and sign the au pair agreement together.', {}, `#/placements/${p.id}/agreement`);
     }
     return placementView(db.prepare('SELECT * FROM placements WHERE id = ?').get(p.id), req.user);
@@ -2776,11 +2787,13 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     const other = req.user.id === p.aupair_id ? p.family_id : p.aupair_id;
     notify(other, 'placement', next === 'cancelled' ? 'Your placement was cancelled.' : `Your placement is now ${next}.`, {}, `#/placements/${p.id}`);
     if (next === 'cancelled') claimRematch(p, p.status);
+    // Called off before the stay started: no agency fee for it.
+    if (next === 'cancelled' && p.status === 'confirmed') partners.placementCancelled(p).catch((e) => console.error('Agency fee cancel failed:', e.message));
     // The stay has started: whoever an ambassador brought in, on either side, earns them the placement reward.
     if (next === 'active') for (const uid of [p.aupair_id, p.family_id]) addReward(uid, 'placement', AMBASSADOR_REWARDS.placement, `Placement ${p.id}`);
     if (next === 'active') growthPay?.creditStart(p);
-    // A Closed Loop agency whose pilot is over owes its fee for a stay that starts with one of its families.
-    if (next === 'active') partners.placementStarted(p).catch((e) => console.error('Agency stay fee failed:', e.message));
+    // Placements confirmed before agency fees were charged at confirmation are charged when the stay starts (once).
+    if (next === 'active') partners.placementFees(p).catch((e) => console.error('Agency placement fee failed:', e.message));
     // So does a partner agency referral of either side, for the agency's referral fee.
     if (next === 'active') {
       db.prepare(`UPDATE agency_referrals SET status = 'started', started_at = datetime('now')
@@ -3285,7 +3298,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
       return { kind: 'agency', code: a.code, name: a.name, link: referralLink(a), links: raceLinks(a), goal: AGENCY_AUPAIR_GOAL, network: agencyNetworkOn(), ...own,
         ...(own.earns ? { earnings: { this_month: ambassadorStats(a, new Date().toISOString().slice(0, 7)), total: ambassadorStats(a) } } : {}),
         this_month: agencyStats(a, new Date().toISOString().slice(0, 7)), total: agencyStats(a),
-        space: { closed_network: !!a.closed_network, mask_contacts: !!a.mask_contacts, covers_pass: !!a.covers_pass, approve_families: !!a.approve_families,
+        space: { closed_network: !!a.closed_network, mask_contacts: !!a.mask_contacts, covers_pass: partners.coversPass(a), approve_families: !!a.approve_families,
           share_aupairs: !!a.share_aupairs, pilot_until: a.pilot_until ?? null, loop: !!a.closed_network || (!!a.covers_pass && !!a.mask_contacts), aupair_criteria: criteriaOf(a), family_criteria: criteriaOf(a, 'family_criteria'),
           aupairs: db.prepare("SELECT COUNT(*) n FROM users WHERE ref_code = ? AND role = 'aupair'").get(a.code).n,
           families: db.prepare("SELECT COUNT(*) n FROM users WHERE ref_code = ? AND role = 'family'").get(a.code).n },
@@ -3686,6 +3699,24 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
       a.kind === 'agency' ? { image: 'agency-profile-guide.jpg', alt: 'PairMundo profile guide for agencies', placement: 'bottom', base: publicBase(), link: `${publicBase()}/media/PairMundo-profile-guide-for-agencies.pdf`, caption: 'Open the full guide (PDF)' }
         : { image: 'swipe-match-chat.jpg', alt: 'Swipe, match and chat in the PairMundo app', placement: 'bottom', base: publicBase() }) }))
       .catch((e) => console.error('Email failed:', e.message));
+  };
+  /**
+   * The onboarding email, sent once per account as soon as its email is confirmed: by the code, by a reset code, or
+   * straight away when Apple, Google, a reference link or a waitlist link proved it. Each kind of account gets its own
+   * next steps (welcomeEmail). Staff accounts (admins, partner managers) and Community Managers get their own welcome
+   * when they're added, and demo or test accounts get none.
+   */
+  const welcome = (user) => {
+    const u = getUser(user.id);
+    if (!u?.email_verified || u.welcomed_at || u.demo || u.test_account || !['aupair', 'family', 'agency', 'ambassador'].includes(u.role)) return;
+    if (!db.prepare("UPDATE users SET welcomed_at = datetime('now') WHERE id = ? AND welcomed_at IS NULL").run(u.id).changes) return;
+    const a = ['agency', 'ambassador'].includes(u.role)
+      ? db.prepare(`SELECT code, kind, contact_name FROM ambassadors WHERE ${PARTNER_OF} AND active = 1 ORDER BY user_id = ? DESC LIMIT 1`).get(u.id, u.id, u.id) : null;
+    const pending = u.role === 'agency' && !a ? partners.pendingLogin(u.id) : null;
+    const mail = welcomeEmail(u.lang || 'en', { role: u.role, kind: a?.kind, name: u.name, contact: a?.contact_name, code: a?.code ?? null,
+      agency: pending?.agency ?? null, status: pending ? 'joining' : null, base: publicBase() });
+    Promise.resolve(mailer({ to: u.email, ...mail, ...(['agency', 'ambassador'].includes(u.role) ? { replyTo: PARTNER_REPLY_TO() } : {}) }))
+      .catch((e) => console.error('Welcome email failed:', e.message));
   };
   /** Links an account to the code it was invited to, once its email is confirmed. */
   const claimInvite = (user) => {
@@ -4099,7 +4130,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
   // turned news emails off in Account don't get the email. Demo and suspended accounts never get anything.
   // {name} in the message becomes each person's first name. Nothing goes out until the admin presses Send.
   const MESSAGE_ROLES = { family: 'Host families', aupair: 'Au pairs', agency: 'Agencies', ambassador: 'Ambassadors' };
-  const MESSAGE_IMAGES = ['swipe-match-chat.jpg', 'spot-our-ads-christmas.jpg', 'hero-family.jpg', 'hero-aupair.jpg', 'sweden-families-want-european-aupairs.jpg', 'agency-profile-guide.jpg', 'we-upload-your-au-pairs.jpg', 'launch-day.jpg', 'community-meetups.jpg', 'nearby-map.jpg'];
+  const MESSAGE_IMAGES = ['swipe-match-chat.jpg', 'spot-our-ads-christmas.jpg', 'hero-family.jpg', 'hero-aupair.jpg', 'sweden-families-want-european-aupairs.jpg', 'agency-profile-guide.jpg', 'we-upload-your-au-pairs.jpg', 'launch-day.jpg', 'community-meetups.jpg', 'nearby-map.jpg', 'hiring-family-growth-lead.jpg'];
   const MESSAGE_SAMPLE = 'Hi {name}! 🎄 Our Christmas challenge is on: spot a PairMundo ad around town this December, snap a photo and share it with us. The best spots win a prize.\n\nBadji';
   const newsLink = (link) => {
     const l = str(link, 500);

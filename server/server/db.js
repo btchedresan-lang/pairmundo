@@ -1007,6 +1007,9 @@ export function openDb(file = process.env.DB_FILE || 'data/aupair.db') {
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'ref_code')) db.exec('ALTER TABLE users ADD COLUMN ref_code TEXT');
   if (!db.prepare('PRAGMA table_info(waitlist)').all().some((c) => c.name === 'ref_code')) db.exec('ALTER TABLE waitlist ADD COLUMN ref_code TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS users_ref_code ON users(ref_code)');
+  // When the account got its onboarding email (welcomeEmail in mailer.js). Accounts made before it existed count as
+  // welcomed, so only new accounts get one.
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'welcomed_at')) db.exec("ALTER TABLE users ADD COLUMN welcomed_at TEXT; UPDATE users SET welcomed_at = datetime('now')");
   // Free days of the pass a code gives the families who sign up with it.
   if (!db.prepare('PRAGMA table_info(ambassadors)').all().some((c) => c.name === 'gift_days')) db.exec('ALTER TABLE ambassadors ADD COLUMN gift_days INTEGER NOT NULL DEFAULT 0');
   // Partner agencies use the same codes: their au pairs are tagged to them, and families see the agency on the profile.
@@ -1185,6 +1188,10 @@ export function openDb(file = process.env.DB_FILE || 'data/aupair.db') {
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (ambassador_id, placement_id)
   );`);
+  // Whether an agency saved a card for its placement fees (billing.js setupCard), so its page can say so.
+  if (!db.prepare('PRAGMA table_info(ambassadors)').all().some((c) => c.name === 'card_saved')) db.exec('ALTER TABLE ambassadors ADD COLUMN card_saved INTEGER NOT NULL DEFAULT 0');
+  // A confirmed placement whose agency fee is being collected: contact details unlock once it's paid (partners.js).
+  if (!db.prepare('PRAGMA table_info(placements)').all().some((c) => c.name === 'fee_hold')) db.exec('ALTER TABLE placements ADD COLUMN fee_hold INTEGER NOT NULL DEFAULT 0');
   // Job applications for roles in several cities say which one.
   // When an account was suspended for sharing contact details after a warning; it is deleted some days later (app.js).
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'contact_suspended_at')) db.exec('ALTER TABLE users ADD COLUMN contact_suspended_at TEXT');

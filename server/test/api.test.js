@@ -1394,7 +1394,7 @@ test('agency accounts: sign up with their details, get their code at once, hidde
   assert.equal(mine.payouts, undefined);
   assert.deepEqual(mine.details, { name: 'Bright Start Agency', country: 'ZW', contact_name: 'Dee Tall', phone: '+263 77 000 0000', website: 'https://brightstart.test',
     works_as: 'sending', countries: ['SE', 'DE'], about: null });
-  assert.deepEqual(mine.billing, { needed: false });
+  assert.deepEqual([mine.billing.needed, mine.billing.side, mine.billing.plan.sending_match], [false, 'sending', 10000], 'a sending agency has no monthly plan, only a fee per au pair placed');
   const ap = await call(null, 'POST', '/auth/register', { email: 'bright-ap@test.io', password: 'password123', role: 'aupair', name: 'Tendai Moyo', country: 'ZW', ref_code: 'brightstart' });
   assert.equal(ap.status, 201);
   mine = (await call(ag.token, 'GET', '/me/ambassador')).body;
@@ -1565,7 +1565,7 @@ test('ambassador accounts: sign up and accept the agreement in one go, get a cod
   assert.equal((await call(ag.body.token, 'POST', '/me/ambassador/payouts')).status, 404);
 });
 
-test('Closed Loop billing: the agency subscribes on Stripe, its pilot is a free trial, and stay fees go on its next invoice', async () => {
+test('agency billing: host agencies subscribe on Stripe with free months, and fees per au pair placed go on their next invoice', async () => {
   const { hashPassword } = await import('../server/auth.js');
   const { createHmac } = await import('node:crypto');
   const calls = [];
@@ -1576,6 +1576,15 @@ test('Closed Loop billing: the agency subscribes on Stripe, its pilot is a free 
     async status() { return 'trialing'; },
     async portal(customer) { return `https://billing.stripe.test/${customer}`; },
     async charge(o) { calls.push(['charge', o]); return `ii_${calls.length}`; },
+    async uncharge(id) { calls.push(['uncharge', id]); },
+    async invoice(o) { calls.push(['invoice', o]); return `in_${calls.length}`; },
+    async voidInvoice(id) { calls.push(['void', id]); },
+    cards: new Set(),
+    async hasCard(customer, subscription) { return this.cards.has(customer) || !!subscription; },
+    async chargeNow(o) { calls.push(['chargeNow', o]); return `in_${calls.length}`; },
+    async refundInvoice(id) { calls.push(['refund', id]); },
+    async setupCard(o) { calls.push(['setupCard', o]); return { id: 'cs_card', url: 'https://checkout.stripe.test/cs_card' }; },
+    async saveCard(id) { const o = calls.find((c) => c[0] === 'setupCard')?.[1]; if (id !== 'cs_card' || !o) return null; this.cards.add(o.customer); return { customer: o.customer, ambassadorId: o.ambassadorId }; },
   };
   process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test';
   const db2 = openDb(':memory:');
@@ -1592,8 +1601,10 @@ test('Closed Loop billing: the agency subscribes on Stripe, its pilot is a free 
     const reg = await call2(null, 'POST', '/auth/register', { email: 'loop@agency.test', password: 'password123', role: 'agency', name: 'Loop Nannies', country: 'SE', works_as: 'host' });
     const ag = reg.body.token;
     let page = (await call2(ag, 'GET', '/me/ambassador')).body;
-    assert.deepEqual(page.billing, { needed: false }, 'agencies without the Closed Loop pay nothing');
-    assert.equal((await call2(ag, 'POST', '/me/agency/billing')).status, 400);
+    // A host agency has the monthly plan, with its first 3 months free if it starts now.
+    assert.deepEqual([page.billing.needed, page.billing.side, page.billing.subscribed, page.billing.plan.monthly], [true, 'host', false, 12900]);
+    assert.ok(page.billing.free_until > new Date(Date.now() + 80 * 86400000).toISOString().slice(0, 10));
+    assert.equal(page.space.covers_pass, false);
     // The admin turns on its Closed Loop with a pilot that runs a few more weeks.
     const id = page.id ?? db2.prepare("SELECT id FROM ambassadors WHERE code = 'LOOPNANNIES'").get().id;
     const pilot = new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10);
@@ -1608,6 +1619,7 @@ test('Closed Loop billing: the agency subscribes on Stripe, its pilot is a free 
     // Back from Stripe: the plan shows as set up, and the billing portal opens.
     page = (await call2(ag, 'POST', '/me/agency/billing/cs_loop')).body;
     assert.deepEqual([page.billing.status, page.billing.subscribed, page.billing.can_manage], ['trialing', true, true]);
+    assert.equal((await call2(ag, 'GET', '/me/ambassador')).body.space.covers_pass, true, 'the plan includes the Family Pass for its families');
     assert.equal((await call2(ag, 'POST', '/me/agency/billing-portal')).body.url, `https://billing.stripe.test/cus_${id}`);
     // Stripe says a payment failed: the agency and the admin hear.
     const event = JSON.stringify({ type: 'customer.subscription.updated', data: { object: { id: 'sub_1', status: 'past_due' } } });
@@ -1617,7 +1629,7 @@ test('Closed Loop billing: the agency subscribes on Stripe, its pilot is a free 
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(db2.prepare('SELECT plan_status FROM ambassadors WHERE id = ?').get(id).plan_status, 'past_due');
     assert.ok(db2.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE '%payment didn''t go through%'").get(reg.body.user.id));
-    // After the pilot, a stay that starts with one of its families adds the stay fee to its next invoice, once.
+    // After the pilot, a stay that starts with one of its families is charged to the plan's card, once.
     db2.prepare("UPDATE ambassadors SET pilot_until = '2026-01-01' WHERE id = ?").run(id);
     const fam = Number(db2.prepare("INSERT INTO users (email, password_hash, role, name, country, ref_code) VALUES ('lf@test.io', 'x', 'family', 'Loop Family', 'SE', 'LOOPNANNIES')").run().lastInsertRowid);
     const au = Number(db2.prepare("INSERT INTO users (email, password_hash, role, name, country) VALUES ('la@test.io', 'x', 'aupair', 'Ana Loop', 'CO')").run().lastInsertRowid);
@@ -1626,10 +1638,55 @@ test('Closed Loop billing: the agency subscribes on Stripe, its pilot is a free 
     const st = await call2(famTok, 'POST', `/placements/${pl}/status`, { status: 'active' });
     assert.equal(st.status, 200, JSON.stringify(st.body));
     await new Promise((r) => setTimeout(r, 50));
-    const charge = calls.filter((c) => c[0] === 'charge');
+    const charge = calls.filter((c) => c[0] === 'chargeNow');
     assert.equal(charge.length, 1);
     assert.deepEqual([charge[0][1].customer, charge[0][1].amount, charge[0][1].currency], [`cus_${id}`, 7500, 'eur']);
-    assert.equal((await call2(admin, 'GET', `/admin/ambassadors/${id}`)).body.charges[0].status, 'billed');
+    assert.equal((await call2(admin, 'GET', `/admin/ambassadors/${id}`)).body.charges[0].status, 'paid');
+
+    // A sending agency has no plan and no card to start. When one of its au pairs' placements is confirmed, contact
+    // details stay locked until it adds a card and the fee is charged.
+    const sreg = await call2(null, 'POST', '/auth/register', { email: 'hola@andes-sender.test', password: 'password123', role: 'agency', name: 'Andes Sender', country: 'CO', works_as: 'sending' });
+    assert.equal(sreg.status, 201, JSON.stringify(sreg.body));
+    const stok = sreg.body.token;
+    assert.equal((await call2(stok, 'POST', '/me/agency/billing')).status, 400);
+    const sid = db2.prepare("SELECT id FROM ambassadors WHERE code = 'ANDESSENDER'").get().id;
+    const sau = Number(db2.prepare("INSERT INTO users (email, password_hash, role, name, country, ref_code) VALUES ('sa@test.io', ?, 'aupair', 'Sofia Andes', 'CO', 'ANDESSENDER')").run(hashPassword('password123')).lastInsertRowid);
+    const fam2 = Number(db2.prepare("INSERT INTO users (email, password_hash, role, name, country) VALUES ('f2@test.io', ?, 'family', 'Berg Family', 'SE')").run(hashPassword('password123')).lastInsertRowid);
+    const fam2Tok = (await call2(null, 'POST', '/auth/login', { email: 'f2@test.io', password: 'password123' })).body.token;
+    const pl2 = Number(db2.prepare("INSERT INTO placements (aupair_id, family_id, country, start_date, end_date, weekly_hours, pocket_money, status, created_by, aupair_confirmed) VALUES (?, ?, 'SE', '2027-02-01', '2028-01-31', 25, 4000, 'proposed', ?, 1)").run(sau, fam2, fam2).lastInsertRowid);
+    const conf = await call2(fam2Tok, 'POST', `/placements/${pl2}/confirm`);
+    assert.equal(conf.status, 200, JSON.stringify(conf.body));
+    assert.equal(conf.body.contacts_locked, true, 'contact details wait for the fee');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(calls.filter((c) => c[0] === 'chargeNow').length, 1, 'no card yet, so nothing charged (the family has no host agency)');
+    let spage = (await call2(stok, 'GET', '/me/ambassador')).body;
+    assert.deepEqual([spage.billing.card, spage.billing.waiting], [false, 1]);
+    assert.ok(db2.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE 'A placement with your agency was just confirmed%'").get(sreg.body.user.id));
+    // The agency adds its card on Stripe's page: the fee is charged and contact details unlock.
+    assert.equal((await call2(stok, 'POST', '/me/agency/card')).body.url, 'https://checkout.stripe.test/cs_card');
+    spage = (await call2(stok, 'POST', '/me/agency/card/cs_card')).body;
+    assert.deepEqual([spage.billing.card, spage.billing.waiting], [true, 0]);
+    const paid = calls.filter((c) => c[0] === 'chargeNow');
+    assert.equal(paid.length, 2);
+    assert.deepEqual([paid[1][1].customer, paid[1][1].amount], [`cus_${sid}`, 10000]);
+    assert.equal((await call2(fam2Tok, 'GET', `/placements/${pl2}`)).body.contacts_locked, false);
+    assert.ok(db2.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE 'Contact details are now unlocked%'").get(sau));
+    // The stay starts: still one fee.
+    await call2(fam2Tok, 'POST', `/placements/${pl2}/status`, { status: 'active' });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(calls.filter((c) => c[0] === 'chargeNow').length, 2);
+
+    // With the card saved, the next placement is charged at once. Cancelled before the stay starts: refunded.
+    const pl3 = Number(db2.prepare("INSERT INTO placements (aupair_id, family_id, country, start_date, end_date, weekly_hours, pocket_money, status, created_by, aupair_confirmed) VALUES (?, ?, 'SE', '2028-02-01', '2029-01-31', 25, 4000, 'proposed', ?, 1)").run(sau, fam2, fam2).lastInsertRowid);
+    await call2(fam2Tok, 'POST', `/placements/${pl3}/confirm`);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal((await call2(fam2Tok, 'GET', `/placements/${pl3}`)).body.contacts_locked, false);
+    await call2(fam2Tok, 'POST', `/placements/${pl3}/status`, { status: 'cancelled' });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(calls.filter((c) => c[0] === 'refund').length, 1);
+    assert.equal(db2.prepare('SELECT status FROM agency_charges WHERE placement_id = ?').get(pl3).status, 'waived');
+    spage = (await call2(stok, 'GET', '/me/ambassador')).body;
+    assert.deepEqual(spage.billing.charges.map((c) => c.status).sort(), ['paid', 'waived']);
   } finally { srv.close(); }
 });
 

@@ -291,7 +291,7 @@ export function mountCommunity(api, deps) {
     const fields = readManager({ started_on: new Date().toISOString().slice(0, 10), ...b });
     const created = !user;
     if (!user) {
-      const id = db.prepare("INSERT INTO users (email, password_hash, role, name, country, email_verified) VALUES (?,?, 'ambassador', ?, ?, 1)")
+      const id = db.prepare("INSERT INTO users (email, password_hash, role, name, country, email_verified, welcomed_at) VALUES (?,?, 'ambassador', ?, ?, 1, datetime('now'))")
         .run(email, hashPassword(randomBytes(24).toString('hex')), name, fields.country).lastInsertRowid;
       user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
     }

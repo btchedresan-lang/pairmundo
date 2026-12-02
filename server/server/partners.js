@@ -1,7 +1,7 @@
 // Partner agencies and ambassadors run themselves: they sign up with everything PairMundo needs, get their code and page
 // straight away, ask to join their agency's existing account instead of making a second one, accept the ambassador
-// agreement with a click, set up where their rewards are paid (Stripe Connect, see payouts.js), and pay for the Closed
-// Loop plan (Stripe Billing, see billing.js). The admin reviews new sign-ups afterwards and can still edit or pause any.
+// agreement with a click, set up where their rewards are paid (Stripe Connect, see payouts.js), and pay PairMundo
+// (Stripe Billing, see billing.js). The admin reviews new sign-ups afterwards and can still edit or pause any.
 import { AGENCY_PLAN } from './billing.js';
 
 /** The click-through ambassador agreement. A new version means everyone accepts it again before earning more. */
@@ -298,17 +298,35 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
   };
 
   // ---------- what agencies pay ----------
-  // The Closed Loop (the agency's families only see its au pairs, contacts hidden, Family Pass covered) is free during
-  // the agency's pilot, then AGENCY_PLAN a month plus a fee per stay that starts. Other agencies use PairMundo for free.
+  // Sending agencies (Works as: sending) list for free and pay AGENCY_PLAN.sending_match for each of their au pairs
+  // placed. Host agencies (host or both, or any agency with a Closed Loop) pay AGENCY_PLAN a month after their free
+  // months, which covers their families' Family Pass, plus per_start for each au pair placed with one of their families.
+  // A fee is due once both sides confirm the placement in the app, and goes away if it's cancelled before the stay starts.
   const loopOn = (a) => !!a.closed_network || (!!a.covers_pass && !!a.mask_contacts);
+  /** 'sending', 'host' (host families, both ways, or a Closed Loop), or null while the agency hasn't said. */
+  const sideOf = (a) => (loopOn(a) || ['host', 'both'].includes(a.network_side) ? 'host' : a.network_side === 'sending' ? 'sending' : null);
+  const PAYING = ['active', 'trialing', 'past_due'];
   const today = () => new Date().toISOString().slice(0, 10);
   const founding = (a) => String(a.created_at).slice(0, 10) <= (process.env.AGENCY_FOUNDING_UNTIL || '2026-12-31');
   const inPilot = (a) => !!a.pilot_until && a.pilot_until >= today();
+  /** When the free months end if the agency starts its plan now: its pilot, or free_months from today if it never had
+   *  a pilot or a plan. Null: no free months left. */
+  const freeUntil = (a) => {
+    if (inPilot(a)) return a.pilot_until;
+    if (a.pilot_until || a.plan_subscription) return null;
+    const d = new Date();
+    d.setUTCMonth(d.getUTCMonth() + AGENCY_PLAN.free_months);
+    return d.toISOString().slice(0, 10);
+  };
+  const chargesOf = (a) => db.prepare('SELECT amount_cents, currency, description, status, created_at FROM agency_charges WHERE ambassador_id = ? ORDER BY id DESC LIMIT 50').all(a.id);
   const planView = (a) => {
-    if (!loopOn(a)) return { needed: false };
-    const charges = db.prepare('SELECT amount_cents, currency, description, status, created_at FROM agency_charges WHERE ambassador_id = ? ORDER BY id DESC LIMIT 50').all(a.id);
-    return { needed: true, enabled: !!billing, status: a.plan_status || null, subscribed: ['active', 'trialing', 'past_due'].includes(a.plan_status), pilot_until: a.pilot_until || null,
-      in_pilot: inPilot(a), founding: founding(a), plan: AGENCY_PLAN, charges, can_manage: !!a.stripe_customer };
+    const side = sideOf(a);
+    if (!side) return { needed: false };
+    if (side === 'sending') return { needed: false, side, enabled: !!billing, plan: AGENCY_PLAN, charges: chargesOf(a), card: !!a.card_saved, can_manage: !!a.stripe_customer,
+      waiting: chargesOf(a).filter((c) => ['pending', 'failed'].includes(c.status)).length };
+    return { needed: true, side, enabled: !!billing, status: a.plan_status || null, subscribed: PAYING.includes(a.plan_status), pilot_until: a.pilot_until || null,
+      in_pilot: inPilot(a), free_until: freeUntil(a), founding: founding(a), plan: AGENCY_PLAN, charges: chargesOf(a), can_manage: !!a.stripe_customer,
+      waiting: chargesOf(a).filter((c) => ['pending', 'failed'].includes(c.status)).length };
   };
   const mainAgency = (user) => {
     const a = partnerOf(user.id);
@@ -317,20 +335,24 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
     if (!billing) throw new HttpError(503, 'Card payments for agencies are coming soon. PairMundo will send you an invoice meanwhile.');
     return a;
   };
+  /** The agency's Stripe customer, made the first time it's needed. */
+  const customerOf = async (a) => {
+    if (a.stripe_customer) return a.stripe_customer;
+    const email = (a.user_id && getUser(a.user_id)?.email) || a.contact || a.invite_email;
+    const customer = await billing.customer({ email, name: a.name, ambassadorId: a.id });
+    db.prepare('UPDATE ambassadors SET stripe_customer = ? WHERE id = ?').run(customer, a.id);
+    return customer;
+  };
   api.post('/me/agency/billing', requireRole('agency'), wrap(async (req) => {
     const a = mainAgency(req.user);
-    if (!loopOn(a)) throw bad("Your agency doesn't have a paid plan. PairMundo is free for you.");
-    if (['active', 'trialing', 'past_due'].includes(a.plan_status)) throw bad('Your plan is already set up. Use Manage billing to change it.');
-    let customer = a.stripe_customer;
-    if (!customer) {
-      customer = await billing.customer({ email: req.user.email, name: a.name, ambassadorId: a.id });
-      db.prepare('UPDATE ambassadors SET stripe_customer = ? WHERE id = ?').run(customer, a.id);
-    }
-    const s = await billing.subscribe({ customer, agencyName: a.name, ambassadorId: a.id, founding: founding(a), trialEnd: inPilot(a) ? a.pilot_until : null,
+    if (sideOf(a) !== 'host') throw bad("Agencies that only send au pairs have no monthly plan. You pay only when one of your au pairs is placed.");
+    if (PAYING.includes(a.plan_status)) throw bad('Your plan is already set up. Use Manage billing to change it.');
+    const customer = await customerOf(a);
+    const s = await billing.subscribe({ customer, agencyName: a.name, ambassadorId: a.id, founding: founding(a), trialEnd: freeUntil(a),
       successUrl: `${publicBase()}/#/agency?billing={CHECKOUT_SESSION_ID}`, cancelUrl: `${publicBase()}/#/agency` });
     return { url: s.url };
   }));
-  /** Records a subscription Stripe confirmed, and bills any stay fees that waited for it. */
+  /** Records a subscription Stripe confirmed, and bills any fees that waited for it. */
   const planStarted = async (a, { subscription, customer }) => {
     const status = subscription ? await billing.status(subscription).catch(() => 'active') : 'active';
     db.prepare('UPDATE ambassadors SET plan_subscription = ?, plan_status = ?, stripe_customer = COALESCE(?, stripe_customer) WHERE id = ?').run(subscription, status, customer, a.id);
@@ -349,32 +371,117 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
     if (!a.stripe_customer) throw bad('Set up your plan first.');
     return { url: await billing.portal(a.stripe_customer, `${publicBase()}/#/agency`) };
   }));
-  /** Sends stay fees that waited for the agency's billing to Stripe, onto its next invoice. */
+  /** Charges fees that are waiting to the agency's saved card, then unlocks contact details on placements that are
+   *  paid. Without a card, the fee waits and the agency is asked to add one. */
   const billPending = async (a) => {
-    if (!billing || !a.stripe_customer) return;
-    for (const c of db.prepare("SELECT * FROM agency_charges WHERE ambassador_id = ? AND status IN ('pending', 'failed')").all(a.id)) {
+    if (!billing) return;
+    const waiting = db.prepare("SELECT * FROM agency_charges WHERE ambassador_id = ? AND status IN ('pending', 'failed')").all(a.id);
+    if (!waiting.length) return;
+    let card = false;
+    try { card = !!a.stripe_customer && await billing.hasCard(a.stripe_customer, PAYING.includes(a.plan_status) ? a.plan_subscription : null); } catch { card = false; }
+    if (card && !a.card_saved) db.prepare('UPDATE ambassadors SET card_saved = 1 WHERE id = ?').run(a.id);
+    for (const c of waiting) {
+      if (!card) {
+        db.prepare("UPDATE agency_charges SET status = 'pending', error = 'Waiting for a card' WHERE id = ?").run(c.id);
+        continue;
+      }
       try {
-        const item = await billing.charge({ customer: a.stripe_customer, amount: c.amount_cents, currency: c.currency, description: c.description, metadata: { agency_charge_id: String(c.id) } });
-        db.prepare("UPDATE agency_charges SET status = 'billed', invoice_item = ?, error = NULL WHERE id = ?").run(item, c.id);
+        const inv = await billing.chargeNow({ customer: a.stripe_customer, amount: c.amount_cents, currency: c.currency, description: c.description, metadata: { agency_charge_id: String(c.id) } });
+        db.prepare("UPDATE agency_charges SET status = 'paid', invoice_item = ?, error = NULL WHERE id = ?").run(inv, c.id);
       } catch (e) {
         db.prepare("UPDATE agency_charges SET status = 'failed', error = ? WHERE id = ?").run(String(e.message).slice(0, 300), c.id);
       }
     }
+    const left = db.prepare("SELECT COUNT(*) n FROM agency_charges WHERE ambassador_id = ? AND status IN ('pending', 'failed')").get(a.id).n;
+    if (left && a.user_id) {
+      notify(a.user_id, 'agency', card ? "Your card was declined for a placement fee. Update it under Manage billing so the family and au pair can share contact details."
+        : 'A placement with your agency was just confirmed. Add a card on your agency page so the family and au pair can share contact details. You pay only for confirmed placements.', {}, '#/agency');
+    }
+    for (const c of waiting) if (c.placement_id) releaseIfPaid(c.placement_id);
   };
-  /** A stay started: if the family is in a Closed Loop agency's space after its pilot, the agency owes the stay fee. */
-  const placementStarted = async (p) => {
+  /** Unlocks contact details on a held placement once none of its fees are waiting. */
+  const releaseIfPaid = (placementId) => {
+    const p = db.prepare('SELECT * FROM placements WHERE id = ?').get(placementId);
+    if (!p?.fee_hold) return;
+    if (db.prepare("SELECT 1 FROM agency_charges WHERE placement_id = ? AND status IN ('pending', 'failed')").get(p.id)) return;
+    db.prepare('UPDATE placements SET fee_hold = 0 WHERE id = ?').run(p.id);
+    for (const uid of [p.aupair_id, p.family_id]) notify(uid, 'placement', 'Contact details are now unlocked for your placement. You can share phone numbers and emails in your chat.', {}, `#/placements/${p.id}`);
+  };
+  const agencyByCode = (code) => (code ? db.prepare("SELECT * FROM ambassadors WHERE code = ? AND kind = 'agency' AND active = 1 AND demo = 0").get(code) : null);
+  const firstName = (u) => u?.name?.split(/\s+/)[0] || 'au pair';
+  /** The fees a placement brings, as [agency, amount] pairs:
+   *  - the family's host agency, if it has a plan or a Closed Loop and its free months are over: per_start;
+   *  - the au pair's sending agency: sending_match. */
+  const feesFor = (p) => {
     const fam = getUser(p.family_id);
-    const a = fam?.ref_code ? db.prepare("SELECT * FROM ambassadors WHERE code = ? AND kind = 'agency' AND active = 1 AND demo = 0").get(fam.ref_code) : null;
-    if (!a || !loopOn(a) || inPilot(a)) return;
     const au = getUser(p.aupair_id);
-    db.prepare('INSERT OR IGNORE INTO agency_charges (ambassador_id, placement_id, amount_cents, currency, description) VALUES (?,?,?,?,?)')
-      .run(a.id, p.id, AGENCY_PLAN.per_start, AGENCY_PLAN.currency, `Stay started: ${au?.name?.split(/\s+/)[0] || 'au pair'} with ${fam.name} (placement ${p.id})`);
-    await billPending(a);
+    const out = [];
+    const host = agencyByCode(fam?.ref_code);
+    if (host && sideOf(host) === 'host' && (loopOn(host) || PAYING.includes(host.plan_status)) && !inPilot(host) && host.plan_status !== 'trialing') out.push([host, AGENCY_PLAN.per_start]);
+    const sender = agencyByCode(au?.ref_code);
+    if (sender && sideOf(sender) === 'sending') out.push([sender, AGENCY_PLAN.sending_match]);
+    return out;
   };
+  /** Whether confirming this placement waits for an agency fee before contact details unlock (only with card billing on). */
+  const holdsContacts = (p) => !!billing && feesFor(p).length > 0;
+  /** A placement was confirmed by both sides (or its stay started): each fee it brings is recorded once and charged. */
+  const placementFees = async (p) => {
+    const fam = getUser(p.family_id);
+    const au = getUser(p.aupair_id);
+    const add = db.prepare('INSERT OR IGNORE INTO agency_charges (ambassador_id, placement_id, amount_cents, currency, description) VALUES (?,?,?,?,?)');
+    const what = `${firstName(au)} with ${fam?.name || 'a family'} (placement ${p.id})`;
+    for (const [a, amount] of feesFor(p)) {
+      add.run(a.id, p.id, amount, AGENCY_PLAN.currency, `Au pair placed: ${what}`);
+      await billPending(byId(a.id));
+    }
+    releaseIfPaid(p.id);
+  };
+  // A sending agency saves its card on Stripe's page; nothing is charged until a placement is confirmed.
+  api.post('/me/agency/card', requireRole('agency'), wrap(async (req) => {
+    const a = mainAgency(req.user);
+    const customer = await customerOf(a);
+    const s = await billing.setupCard({ customer, ambassadorId: a.id, successUrl: `${publicBase()}/#/agency?card={CHECKOUT_SESSION_ID}`, cancelUrl: `${publicBase()}/#/agency` });
+    return { url: s.url };
+  }));
+  const cardSaved = async (a) => {
+    db.prepare('UPDATE ambassadors SET card_saved = 1 WHERE id = ?').run(a.id);
+    await billPending(byId(a.id));
+  };
+  api.post('/me/agency/card/:session', requireRole('agency'), wrap(async (req) => {
+    const a = mainAgency(req.user);
+    const r = await billing.saveCard(req.params.session).catch(() => null);
+    if (!r || r.ambassadorId !== a.id) throw notFound();
+    await cardSaved(a);
+    return ownView(byId(a.id), req.user);
+  }));
+  /** A confirmed placement was cancelled before the stay started: its fees go away, and paid ones are refunded. */
+  const placementCancelled = async (p) => {
+    db.prepare('UPDATE placements SET fee_hold = 0 WHERE id = ?').run(p.id);
+    for (const c of db.prepare("SELECT * FROM agency_charges WHERE placement_id = ? AND status != 'waived'").all(p.id)) {
+      try {
+        if (billing && c.invoice_item && ['billed', 'paid'].includes(c.status)) {
+          if (c.status === 'paid') await billing.refundInvoice(c.invoice_item);
+          else if (c.invoice_item.startsWith('in_')) await billing.voidInvoice(c.invoice_item);
+          else await billing.uncharge(c.invoice_item);
+        }
+        db.prepare("UPDATE agency_charges SET status = 'waived', error = NULL WHERE id = ?").run(c.id);
+      } catch (e) {
+        db.prepare('UPDATE agency_charges SET error = ? WHERE id = ?').run(`Placement cancelled, but Stripe said: ${String(e.message).slice(0, 250)}. Refund it in Stripe.`, c.id);
+        for (const adm of admins()) notify(adm.id, 'agency', 'A placement was cancelled before it started, but its agency fee could not be taken back in Stripe. Refund it there.', {}, `#/admin/ambassadors/${c.ambassador_id}`);
+      }
+    }
+  };
+  /** Whether an agency's families get the Family Pass from it: switched on by PairMundo, or included in its paid plan. */
+  const coversPass = (a) => !!a && (!!a.covers_pass || (sideOf(a) === 'host' && PAYING.includes(a.plan_status)));
   /** Stripe's events about agency plans. */
   const stripeEvent = async (event) => {
     const s = event.data?.object;
     if (!s) return;
+    if (event.type === 'checkout.session.completed' && s.metadata?.product === 'agency_card') {
+      const r = await billing.saveCard(s.id).catch(() => null);
+      const a = r && byId(r.ambassadorId);
+      if (a) await cardSaved(a);
+    }
     if (event.type === 'checkout.session.completed' && s.metadata?.product === 'agency_plan') {
       const a = byId(s.metadata.ambassador_id);
       if (a) await planStarted(a, { subscription: s.subscription, customer: s.customer });
@@ -385,7 +492,7 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
         db.prepare('UPDATE ambassadors SET plan_status = ? WHERE id = ?').run(event.type.endsWith('deleted') ? 'canceled' : s.status, a.id);
         if (s.status === 'past_due' && a.plan_status !== 'past_due') {
           if (a.user_id) notify(a.user_id, 'agency', "Your PairMundo payment didn't go through. Update your card under Manage billing.", {}, '#/agency');
-          for (const adm of admins()) notify(adm.id, 'agency', "{agency}'s Closed Loop payment didn't go through.", { agency: a.name }, `#/admin/ambassadors/${a.id}`);
+          for (const adm of admins()) notify(adm.id, 'agency', "{agency}'s monthly plan payment didn't go through.", { agency: a.name }, `#/admin/ambassadors/${a.id}`);
         }
       }
     }
@@ -468,8 +575,9 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
   api.post('/admin/agency-charges/:id/waive', requireRole('admin'), wrap((req) => {
     const c = db.prepare('SELECT * FROM agency_charges WHERE id = ?').get(Number(req.params.id));
     if (!c) throw notFound();
-    if (c.status === 'billed') throw bad('That fee is already on their Stripe invoice. Remove it in Stripe instead.');
+    if (['billed', 'paid'].includes(c.status)) throw bad('That fee is already with Stripe. Refund or remove it in Stripe instead.');
     db.prepare("UPDATE agency_charges SET status = 'waived' WHERE id = ?").run(c.id);
+    if (c.placement_id) releaseIfPaid(c.placement_id);
     return { ok: true };
   }));
   /** The extra the admin sees on one agency or ambassador. */
@@ -495,6 +603,6 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
     db.prepare('DELETE FROM ambassadors WHERE id = ?').run(own.id);
   };
 
-  return { partnerOf, pendingLogin, releaseAutoCode, signupFields, afterSignup, ownView, earns, payRewards, sendRewardPayouts, payee, placementStarted, stripeEvent,
+  return { partnerOf, pendingLogin, releaseAutoCode, signupFields, afterSignup, ownView, earns, payRewards, sendRewardPayouts, payee, placementFees, placementCancelled, holdsContacts, coversPass, stripeEvent,
     waitingAccounts, adminView, pendingLogins, setPartnerLinked: (fn) => { partnerLinkedRef.fn = fn; } };
 }
