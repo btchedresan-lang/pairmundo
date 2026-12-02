@@ -62,6 +62,17 @@ textarea { min-height: 90px; resize: vertical; }
 .form-grid { display: grid; gap: 0 16px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 .check { display: flex; align-items: center; gap: 8px; font-weight: 500; }
 .check input { width: auto; }
+/* Agency "Works as" choices: a short price always shows, the full one on hover or keyboard focus, and on phones
+   (no hover) under the option once it's picked. */
+.wa { position: relative; align-items: flex-start; cursor: pointer; }
+.wa input { margin-top: 4px; }
+.wa-i { color: var(--brand); font-size: .95em; }
+.wa-tip { display: none; position: absolute; left: 26px; right: 0; top: 100%; z-index: 20; margin-top: 2px;
+  background: var(--ink); color: #fff; font-weight: 400; font-size: .85rem; line-height: 1.4; padding: 8px 10px; border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(0,0,0,.18); pointer-events: none; }
+@media (hover: hover) { .wa:hover .wa-tip { display: block; } }
+.wa:has(input:focus-visible) .wa-tip { display: block; }
+@media (hover: none) { .wa:has(input:checked) .wa-tip { display: block; position: static; margin: 6px 0 4px 28px; background: var(--brand-soft); color: var(--ink); box-shadow: none; } .wa { flex-wrap: wrap; } }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { padding: 3px 10px; border-radius: 999px; background: var(--brand-soft); color: var(--ink); font-size: .82rem; }
 .chip.ok { background: var(--ok-soft); color: var(--ok); }

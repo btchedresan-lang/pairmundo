@@ -736,11 +736,15 @@ views.claim = async ([token]) => {
 // shows how the agency's au pairs are doing.
 const WORKS_AS = () => ({ sending: tr('We send au pairs abroad'), host: tr('We find host families'), both: tr('Both') });
 /** What each kind of agency pays, in one line (billing.js AGENCY_PLAN). */
-const WORKS_AS_PRICE = () => ({ sending: tr('Free to list. €100 only when one of your au pairs is placed.'),
-  host: tr('3 months free, then €129 a month (€97 in year one). Your families get the Family Pass included. €75 per au pair placed.'),
-  both: tr('Same as host families. No extra fee for the au pairs you send.') });
+const WORKS_AS_PRICE = () => ({ sending: tr('No monthly fee, no card. You pay €100 only when both sides confirm a placement in the app, and nothing if the stay is cancelled before it starts.'),
+  host: tr('After 3 free months: €129 a month (€97 in year one for founding partners). Your families get the Family Pass included, and you set your own price to them. €75 per au pair placed.'),
+  both: tr('You pay the host plan once. No extra fee for the au pairs you send.') });
+/** The price in a few words, always shown; the full line shows on hover (or, on a phone, once the option is picked). */
+const WORKS_AS_SHORT = () => ({ sending: tr('Free to list. €100 per placement.'), host: tr('3 months free, then €129 a month.'), both: tr('The host plan. Nothing extra.') });
 const worksAsPick = (current = '') => `<div class="field"><label>${tr('Your agency…')}</label>
-  ${Object.entries(WORKS_AS()).map(([k, v]) => `<label class="check"><input type="radio" name="works_as" value="${k}" required ${current === k ? 'checked' : ''}> <span>${v}<br><span class="muted small">${WORKS_AS_PRICE()[k]}</span></span></label>`).join('')}</div>`;
+  ${Object.entries(WORKS_AS()).map(([k, v]) => `<label class="check wa"><input type="radio" name="works_as" value="${k}" required ${current === k ? 'checked' : ''} aria-describedby="waTip-${k}">
+    <span>${v}<br><span class="muted small">${WORKS_AS_SHORT()[k]} <span class="wa-i" aria-hidden="true">ⓘ</span></span></span>
+    <span class="wa-tip" role="tooltip" id="waTip-${k}">${WORKS_AS_PRICE()[k]}</span></label>`).join('')}</div>`;
 views['agency-signup'] = (_, query) => {
   if (me) return go('#/');
   // One short form: the agency gets its code and page the moment it's sent. Everything else can wait for the agency page.

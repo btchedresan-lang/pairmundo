@@ -1423,9 +1423,6 @@
   "Later": "Senare",
   "OK": "OK",
   "All documents ready": "Alla handlingar klara",
-  "Free to list. €100 only when one of your au pairs is placed.": "Gratis att vara med. Bara 100 € när en av era au pairer blir placerad.",
-  "3 months free, then €129 a month (€97 in year one). Your families get the Family Pass included. €75 per au pair placed.": "3 månader gratis, sedan 129 € i månaden (97 € första året). Era familjer får Family Pass ingår. 75 € per placerad au pair.",
-  "Same as host families. No extra fee for the au pairs you send.": "Samma som för värdfamiljer. Ingen extra avgift för de au pairer ni skickar.",
   "Free to list. Pay only when you place. You get your agency code straight away: your au pairs and families join with it, and your page shows how they are doing.": "Gratis att vara med. Betala bara när ni placerar. Ni får er byråkod direkt: era au pairer och familjer går med via den, och er sida visar hur det går för dem.",
   "What you pay": "Vad ni betalar",
   "Free to list. Pay only when you place.": "Gratis att vara med. Betala bara när ni placerar.",
@@ -1440,5 +1437,11 @@
   "Start now and your first {n} months are free, until {date}. You pay nothing before then and can cancel any time.": "Börja nu så är era första {n} månader gratis, till {date}. Ni betalar inget innan dess och kan avsluta när som helst.",
   "Set up your plan so your families get the Family Pass included.": "Starta er plan så att era familjer får Family Pass ingår.",
   "Start free months": "Starta gratismånader",
-  "Placement fees": "Placeringsavgifter"
+  "Placement fees": "Placeringsavgifter",
+  "Free to list. €100 per placement.": "Gratis att vara med. 100 € per placering.",
+  "3 months free, then €129 a month.": "3 månader gratis, sedan 129 € i månaden.",
+  "The host plan. Nothing extra.": "Värdfamiljsplanen. Inget extra.",
+  "No monthly fee, no card. You pay €100 only when both sides confirm a placement in the app, and nothing if the stay is cancelled before it starts.": "Ingen månadsavgift, inget kort. Ni betalar 100 € bara när båda bekräftar en placering i appen, och ingenting om vistelsen ställs in innan den börjar.",
+  "After 3 free months: €129 a month (€97 in year one for founding partners). Your families get the Family Pass included, and you set your own price to them. €75 per au pair placed.": "Efter 3 gratismånader: 129 € i månaden (97 € första året för grundarpartner). Era familjer får Family Pass ingår, och ni sätter själva ert pris till dem. 75 € per placerad au pair.",
+  "You pay the host plan once. No extra fee for the au pairs you send.": "Ni betalar värdfamiljsplanen en gång. Ingen extra avgift för de au pairer ni skickar."
 }
