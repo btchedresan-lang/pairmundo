@@ -2,6 +2,8 @@
 // then each upload gets one of three verdicts: allow, review (goes live, and admins get a report to look at), or reject.
 // MODERATION_MODEL picks the model (default claude-opus-5-5).
 // If the check itself fails (network, rate limit), the photo is allowed and the error is logged, so uploads never break.
+// Each verdict also says whether the photo shows contact details (contact_details, contact_text), which PairMundo
+// doesn't allow in profiles: the upload is refused, and the admin's contact scan uses the same check on older photos.
 
 const VERDICT_SCHEMA = {
   type: 'object',
@@ -9,8 +11,10 @@ const VERDICT_SCHEMA = {
     verdict: { type: 'string', enum: ['allow', 'review', 'reject'] },
     category: { type: 'string', enum: ['none', 'nudity', 'sexual', 'child_safety', 'violence', 'weapons', 'drugs', 'hate', 'contact_details', 'child_in_photo', 'not_a_person', 'other'] },
     note: { type: 'string' },
+    contact_details: { type: 'boolean' },
+    contact_text: { type: 'string' },
   },
-  required: ['verdict', 'category', 'note'],
+  required: ['verdict', 'category', 'note', 'contact_details', 'contact_text'],
   additionalProperties: false,
 };
 
@@ -22,7 +26,9 @@ Return one verdict:
 - "allow" with category "child_in_photo" for any photo where a child (under 18) can be seen, even in the background, when no "reject" or "review" rule applies.
 - "allow" for everything else, including swimwear at a beach or pool, pets, homes, landscapes and group photos of adults. A photo that doesn't show a person at all is still "allow" unless it falls under a rule above; use category "not_a_person" for it.
 
-Set category to the main reason ("none" when allowed for no special reason). Keep note to one short sentence for the moderators, and never describe a child's body. If you can't tell whether someone is under 18, use "review".`;
+Set category to the main reason ("none" when allowed for no special reason). Keep note to one short sentence for the moderators, and never describe a child's body. If you can't tell whether someone is under 18, use "review".
+
+Separately, members may not share contact details in photos. Set contact_details to true when any of these can be read anywhere in the photo, even small, in a corner, on a sign, a screen, a paper or written over the picture: a phone number, an email address, a web address or link, a social media or messaging handle (Instagram, TikTok, WhatsApp, Telegram, Snapchat, Facebook and the like), or a QR code. Set contact_text to what it says (or "QR code"), otherwise to "". Brand names on clothes, shop signs, street names, house numbers and number plates are not contact details.`;
 
 /** Returns async (buffer, mimeType) => { verdict, category, note }, or null when the check is off. */
 export function createModerator({ client } = {}) {

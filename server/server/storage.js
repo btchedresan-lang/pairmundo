@@ -2,8 +2,10 @@
 // With S3_BUCKET, S3_ENDPOINT, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_PUBLIC_URL set, photos go to
 // S3-compatible storage (Cloudflare R2, AWS S3, Backblaze B2...). Otherwise they are saved on this server's
 // disk under UPLOAD_DIR and served at /uploads, which is enough for local testing.
-import { mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
+import { mkdirSync, writeFileSync, unlinkSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+
+const typeOf = (url) => ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' })[String(url).split('.').pop().toLowerCase()] || 'image/jpeg';
 
 export function createStorage({ dir }) {
   const { S3_BUCKET, S3_ENDPOINT, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_PUBLIC_URL, S3_REGION } = process.env;
@@ -14,6 +16,11 @@ export function createStorage({ dir }) {
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, name), buf);
       return `/uploads/${name}`;
+    },
+    /** The photo's bytes and type, for checks run on photos already saved (the admin's contact scan). */
+    async read(url) {
+      const buf = readFileSync(join(dir, url.slice('/uploads/'.length)));
+      return { buf, type: typeOf(url) };
     },
     async remove(url) {
       if (!disk.owns(url)) return;
@@ -44,6 +51,12 @@ export function createStorage({ dir }) {
       const key = `photos/${name}`;
       await s3.send(new PutObjectCommand({ Bucket: S3_BUCKET, Key: key, Body: buf, ContentType: type, CacheControl: 'public, max-age=604800' }));
       return publicBase + key;
+    },
+    async read(url) {
+      if (disk.owns(url)) return disk.read(url);
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`photo fetch ${res.status}`);
+      return { buf: Buffer.from(await res.arrayBuffer()), type: res.headers.get('content-type') || typeOf(url) };
     },
     async remove(url) {
       if (disk.owns(url)) return disk.remove(url);
