@@ -45,6 +45,14 @@ setInterval(() => {
 setInterval(() => {
   try { app.sendUnreadMessageAlerts(); } catch (e) { console.error('Unread message emails failed:', e.message); }
 }, 10 * 60 * 1000).unref();
+// Contact details in profiles and photos: removed with a warning, and accounts suspended for them deleted after the
+// grace period. A minute after start-up, then every hour (app.js, "contact details").
+const contacts = () => {
+  app.runContactScan().catch((e) => console.error('Contact scan failed:', e.message));
+  app.runContactDeletions().catch((e) => console.error('Contact deletions failed:', e.message));
+};
+setTimeout(contacts, 60 * 1000).unref();
+setInterval(contacts, 60 * 60 * 1000).unref();
 // Messages and the launch email the admin scheduled ahead of time: check every minute.
 setInterval(() => { app.runScheduled().catch((e) => console.error('Scheduled sends failed:', e.message)); }, 60 * 1000).unref();
 app.listen(port, () => console.log(`PairMundo running on http://localhost:${port}`));

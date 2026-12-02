@@ -3103,7 +3103,7 @@ const ADMIN_MENU = [
     ['messages', '📣', 'Message users', 'In-app messages, push and email to members, now or scheduled.']]],
   ['Members', [['users', '👥', 'Users & verification', 'Every member, their checks, test accounts and Family Pass days.'],
     ['reports', '🚩', 'Reports', 'Profiles, reviews and meetups members reported.', 'open_reports'],
-    ['contacts', '🚫', 'Contact details', 'Phone numbers, emails and handles in profiles and photos: remove, warn, and act on repeat offenders.', 'contact_offenders'],
+    ['contacts', '🚫', 'Contact details', 'Automatic: contact details blocked in profiles, photos and messages. Warnings, suspensions and deletions, with overrides.', 'contact_suspended'],
     ['certificates', '📄', 'Certificates', 'Childcare and first-aid certificates to check.', 'pending_certificates']]],
   ['Agencies & partners', [['ambassadors', '🤝', 'Agencies & ambassadors', 'Agency codes, ambassadors, payouts and agency emails.'],
     ['pipeline', '📈', 'Partnerships pipeline', null, null, '#/pipeline'],
@@ -3226,63 +3226,39 @@ views.admin = async ([tab = 'overview', id], qs) => {
     return;
   }
   if (tab === 'contacts') {
-    // Contact details in profiles: look at every hit first, dismiss false ones, then remove and warn.
+    // Contact details: enforced automatically. This page is the log, with Restore and Delete now for suspended accounts.
     const d = await api('/admin/contacts');
-    const kind = { phone: 'phone', email: 'email', link: 'link', handle: 'handle', messenger: 'messaging app' };
-    const who = (u) => `<a href="#/u/${u.id}"><strong>${esc(u.name)}</strong></a> <span class="muted small">${u.role === 'aupair' ? 'Au pair' : 'Family'}${u.country ? ` · ${esc(u.country)}` : ''} · ${esc(u.email)}</span>
-      ${u.warnings ? `<span class="chip warn">Warned ${u.warnings}×</span>` : ''}${u.attempts ? ` <span class="chip">${u.attempts} refused save${u.attempts === 1 ? '' : 's'}</span>` : ''}`;
-    // The matched text, highlighted in place.
-    const marked = (f) => { let out = ''; let at = 0; const t = f.text;
-      for (const h of f.hits) { const i = t.indexOf(h.match, at); if (i < 0) continue; out += esc(t.slice(at, i)) + `<mark title="${kind[h.kind]}">${esc(h.match)}</mark>`; at = i + h.match.length; }
-      return out + esc(t.slice(at)); };
-    const ids = new Set([...d.text.map((r) => r.user.id), ...d.photos.map((p) => p.user.id)]);
-    const ps = d.photo_scan;
+    const a = d.auto; const ls = a.last_scan; const ps = a.photo_scan;
+    const role = (r) => (r === 'aupair' ? 'Au pair' : r === 'family' ? 'Family' : r);
+    const iso = (s) => fmtTime(String(s).replace('T', ' ').replace(/\..*$/, '').replace(/Z$/, ''));
+    const src = { text: 'profile', photo: 'photo', chat: 'message' };
     render(`${head}
-      <div class="card"><p style="margin-top:0">PairMundo profiles can't carry phone numbers, emails, links or social handles. New saves and photo uploads with them are already refused.
-        Below is what's in profiles from before: check each hit, press <strong>Not contact details</strong> on false ones, then remove the rest and warn the members.
-        Each warned member gets a card in the app, a notification and an email from Badji saying a next attempt gets the account deleted.</p>
-        <div class="row"><button class="btn danger" id="ctWarnAll" ${ids.size ? '' : 'disabled'}>Remove & warn all ${ids.size} listed</button>
-        <span class="muted small">${d.attempts} refused save${d.attempts === 1 ? '' : 's'} in the last 30 days.</span></div></div>
-      ${d.offenders.length ? `<div class="card card-accent"><h2>⚠️ Warned and tried again (${d.offenders.length})</h2>
-        ${d.offenders.map((o) => `<div style="border-top:1px solid var(--line);padding:10px 0"><div class="spread"><div>${who(o.user)}<div class="muted small">Warned ${fmtTime(o.warned_at)}</div></div>
-          <button class="btn danger sm" data-ctdel="${o.user.id}" data-name="${esc(o.user.name)}">Delete account</button></div>
-          <ul class="small">${o.attempts.map((a) => `<li>${fmtTime(a.created_at)}: ${esc(a.detail)}</li>`).join('')}</ul></div>`).join('')}</div>` : ''}
-      <h2 class="section-title">In profile text (${d.text.length})</h2>
-      <div class="card">${d.text.map((r) => `<div style="border-top:1px solid var(--line);padding:12px 0"><div class="spread"><div>${who(r.user)}</div>
-          <button class="btn sm" data-ctwarn="${r.user.id}">Remove & warn</button></div>
-        ${r.fields.map((f) => `<div style="margin:8px 0"><div class="spread"><span class="small muted">${esc(f.label)} · ${[...new Set(f.hits.map((h) => kind[h.kind]))].join(', ')}</span>
-          <button class="btn ghost sm" data-ctok="${r.user.id}" data-field="${f.field}">Not contact details</button></div>
-          <div class="small" style="white-space:pre-wrap">${marked(f)}</div></div>`).join('')}</div>`).join('') || '<div class="empty">No contact details in profile text. 🎉</div>'}</div>
-      <h2 class="section-title">In photos (${d.photos.length})</h2>
-      <div class="card"><p class="small muted" style="margin-top:0">${!ps.available ? 'The photo check is off: set ANTHROPIC_API_KEY on the server to scan photos.'
-        : ps.running ? `Scanning photos: ${ps.done} of ${ps.total} checked, ${ps.found} with contact details so far. <a href="#/admin/contacts">Refresh</a>`
-        : `${ps.unscanned} photo${ps.unscanned === 1 ? '' : 's'} not checked yet.${ps.finished_at ? ` Last scan ${fmtTime(ps.finished_at.replace("T", " ").replace(/\..*$/, ""))}: ${ps.done} checked, ${ps.found} found${ps.failed ? `, ${ps.failed} failed` : ''}.` : ''}`}
-        ${ps.error ? ` <span class="chip warn">${esc(ps.error)}</span>` : ''}</p>
-        ${ps.available && !ps.running && ps.unscanned ? `<button class="btn sm" id="ctScan">Scan ${ps.unscanned} photo${ps.unscanned === 1 ? '' : 's'}</button>` : ''}
-        <div class="grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px;margin-top:12px">
-        ${d.photos.map((p) => `<div><img src="${esc(p.url)}" alt="" style="width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:10px">
-          <div class="small">${who(p.user)}</div><div class="small">Shows: <mark>${esc(p.note || 'contact details')}</mark></div>
-          <div class="row"><button class="btn sm" data-ctwarn="${p.user.id}">Remove & warn</button><button class="btn ghost sm" data-ctokphoto="${esc(p.url)}">Not contact details</button></div></div>`).join('')}</div></div>
-      <h2 class="section-title">Warned (${d.warned.length})</h2>
-      <div class="card">${d.warned.map((w) => `<div class="small" style="border-top:1px solid var(--line);padding:8px 0"><a href="#/u/${w.id}">${esc(w.name)}</a> · ${fmtTime(w.created_at)} · email ${esc(w.email_status || '—')}
-        <div class="muted">${w.detail.map(esc).join(' · ')}</div></div>`).join('') || '<div class="empty">Nobody warned yet.</div>'}
-        ${d.warned.some((w) => w.email_status === 'failed') ? '<button class="btn ghost sm" id="ctResume">Email the rest</button>' : ''}</div>`);
-    const warn = async (list) => {
-      if (!confirm(`Remove the contact details and warn ${list.length === 1 ? 'this member' : `${list.length} members`}? They'll get a message in the app and by email.`)) return;
-      try { const x = await api('/admin/contacts/warn', { method: 'POST', body: { user_ids: list } }); toast(`Warned ${x.warned}.`); views.admin(['contacts']); } catch (e) { toast(e.message); }
-    };
-    document.getElementById('ctWarnAll')?.addEventListener('click', () => warn([...ids]));
-    document.querySelectorAll('[data-ctwarn]').forEach((b) => { b.onclick = () => warn([Number(b.dataset.ctwarn)]); });
-    document.querySelectorAll('[data-ctok]').forEach((b) => { b.onclick = async () => {
-      try { await api('/admin/contacts/dismiss', { method: 'POST', body: { user_id: Number(b.dataset.ctok), field: b.dataset.field } }); views.admin(['contacts']); } catch (e) { toast(e.message); } }; });
-    document.querySelectorAll('[data-ctokphoto]').forEach((b) => { b.onclick = async () => {
-      await api('/admin/contacts/dismiss', { method: 'POST', body: { photo_url: b.dataset.ctokphoto } }); views.admin(['contacts']); }; });
-    document.querySelectorAll('[data-ctdel]').forEach((b) => { b.onclick = async () => {
-      if (!confirm(`Delete ${b.dataset.name}'s account for good? Their profile, photos, matches, chats and placements are removed and they get an email saying why. This can't be undone.`)) return;
-      try { await api(`/admin/contacts/${b.dataset.ctdel}/delete`, { method: 'POST', body: { confirm: true } }); toast('Account deleted'); views.admin(['contacts']); } catch (e) { toast(e.message); } }; });
-    document.getElementById('ctScan')?.addEventListener('click', async () => {
-      try { await api('/admin/contacts/photo-scan', { method: 'POST' }); toast('Scanning photos. Refresh in a minute.'); views.admin(['contacts']); } catch (e) { toast(e.message); } });
+      <div class="card"><p style="margin-top:0">This runs by itself. Profiles, photos and messages with phone numbers, emails, links or social handles are refused when people try to save or send them, and every hour the scan cleans what is already there.
+        A first offence gets a warning from Badji (in the app and by email). One after a warning suspends the account, and it is deleted ${a.delete_days} days later unless you restore it here.
+        Messages between people who confirmed a placement together are allowed.</p>
+        <p class="small muted" style="margin:0">Photo check: ${a.photo_check ? '<span class="chip">on</span>' : '<span class="chip warn">off: set ANTHROPIC_API_KEY on the server</span>'}
+        · Last scan: ${ls.at ? `${iso(ls.at)}, ${ls.cleaned} cleaned, ${ls.warned} warned, ${ls.suspended} suspended` : 'not yet (runs a minute after start-up, then hourly)'}
+        ${ps.finished_at ? ` · Photos checked last run: ${ps.done}${ps.failed ? ` (${ps.failed} failed)` : ''}` : ''}${ps.running ? ` · Checking photos: ${ps.done} of ${ps.total}` : ''}
+        ${ps.error ? ` <span class="chip warn">${esc(ps.error)}</span>` : ''} <button class="btn ghost sm" id="ctScan">Scan now</button></p></div>
+      <h2 class="section-title">Suspended, waiting for deletion (${d.suspended.length})</h2>
+      <div class="card">${d.suspended.map((s) => `<div style="border-top:1px solid var(--line);padding:10px 0"><div class="spread"><div><a href="#/u/${s.user.id}"><strong>${esc(s.user.name)}</strong></a>
+          <span class="muted small">${role(s.user.role)} · ${esc(s.user.email)}</span><div class="small">Suspended ${fmtTime(s.suspended_at)} · deleted on <strong>${new Date(s.delete_on).toLocaleDateString(LANG, { day: 'numeric', month: 'short' })}</strong></div></div>
+          <div class="row"><button class="btn sm" data-ctrestore="${s.user.id}">Restore</button><button class="btn danger sm" data-ctdel="${s.user.id}" data-name="${esc(s.user.name)}">Delete now</button></div></div>
+          <ul class="small">${s.attempts.map((x) => `<li>${fmtTime(x.created_at)} (${src[x.source] || esc(x.source)}): ${esc(x.detail)}</li>`).join('')}</ul></div>`).join('') || '<div class="empty">Nobody suspended.</div>'}</div>
+      <div class="cols-2"><div><h2 class="section-title">Warnings (${d.warned.length})</h2>
+      <div class="card">${d.warned.map((w) => `<div class="small" style="border-top:1px solid var(--line);padding:8px 0"><a href="#/u/${w.id}">${esc(w.name)}</a> · ${role(w.role)} · ${fmtTime(w.created_at)} · ${w.detail.how === 'removed' ? 'removed by the scan' : `blocked ${src[w.source] || ''}`} · email ${esc(w.email_status || '—')}
+        <div class="muted">${(w.detail.items || []).map(esc).join(' · ')}</div></div>`).join('') || '<div class="empty">No warnings yet.</div>'}
+        ${d.warned.some((w) => w.email_status === 'failed') ? '<button class="btn ghost sm" id="ctResume">Email the rest</button>' : ''}</div></div>
+      <div><h2 class="section-title">Refused after a warning (${d.attempts.length})</h2>
+      <div class="card">${d.attempts.map((x) => `<div class="small" style="border-top:1px solid var(--line);padding:8px 0"><a href="#/u/${x.id}">${esc(x.name)}</a> · ${fmtTime(x.created_at)} · ${src[x.source] || esc(x.source)}
+        <div class="muted">${esc(x.detail)}</div></div>`).join('') || '<div class="empty">None.</div>'}</div></div></div>`);
+    document.getElementById('ctScan').onclick = async () => { toast('Scanning…'); try { const r = await api('/admin/contacts/scan', { method: 'POST' }); toast(`Done: ${r.cleaned} cleaned, ${r.warned} warned, ${r.suspended} suspended.`); views.admin(['contacts']); } catch (e) { toast(e.message); } };
     document.getElementById('ctResume')?.addEventListener('click', async () => { await api('/admin/contacts/emails/resume', { method: 'POST' }); toast('Sending'); });
+    document.querySelectorAll('[data-ctrestore]').forEach((b) => { b.onclick = async () => {
+      await api(`/admin/contacts/${b.dataset.ctrestore}/restore`, { method: 'POST' }); toast('Restored'); views.admin(['contacts']); }; });
+    document.querySelectorAll('[data-ctdel]').forEach((b) => { b.onclick = async () => {
+      if (!confirm(`Delete ${b.dataset.name}'s account now? Their profile, photos, matches, chats and placements are removed and they get an email saying why. This can't be undone.`)) return;
+      try { await api(`/admin/contacts/${b.dataset.ctdel}/delete`, { method: 'POST', body: { confirm: true } }); toast('Account deleted'); views.admin(['contacts']); } catch (e) { toast(e.message); } }; });
     return;
   }
   if (tab === 'reports') {

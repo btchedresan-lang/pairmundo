@@ -65,7 +65,7 @@ test('team demo: the agency sees its Closed Loop, families, invites, introductio
   assert.equal((await call(null, 'POST', '/auth/login', { email: DEMO_LOGINS.family, password: TEAM })).status, 401);
 });
 
-test('team demo: the family and the au pair work inside the agency space, with contact details hidden', async () => {
+test('team demo: the family and the au pair work inside the agency space, and contact details are refused', async () => {
   const f = await login(TEAM_LOGINS.family);
   const deck = (await call(f, 'GET', '/discover')).body;
   assert.ok(deck.results.length >= 1);
@@ -74,8 +74,8 @@ test('team demo: the family and the au pair work inside the agency space, with c
   assert.equal((await call(f, 'GET', '/likes')).body.likes.length, 2);
   const [c] = (await call(f, 'GET', '/conversations')).body.conversations;
   const m = await call(f, 'POST', `/conversations/${c.id}/messages`, { body: 'Call me on +46 70 123 45 67' });
-  assert.ok([200, 201].includes(m.status), JSON.stringify(m.body));
-  assert.ok(!JSON.stringify(m.body).includes('123 45 67'));
+  assert.equal(m.status, 400, 'contact details are refused, demo accounts too');
+  assert.ok(!db.prepare('SELECT 1 FROM messages WHERE body LIKE ?').get('%123 45 67%'));
 
   const a = await login(TEAM_LOGINS.aupair);
   const pl = (await call(a, 'GET', '/placements')).body.placements;
