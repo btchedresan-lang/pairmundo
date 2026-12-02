@@ -20,6 +20,7 @@ import { createRevenueCat, storeName, webhookAuthorized } from './revenuecat.js'
 import { createPusher, isPushToken } from './push.js';
 import { createStorage } from './storage.js';
 import { createModerator } from './moderation.js';
+import { findContacts, redactContacts, scanProfile, KIND_LABEL, PROFILE_TEXT_FIELDS } from './contacts.js';
 import { createBackups } from './backup.js';
 import { createVideo, CALL_HOURS } from './video.js';
 import { createPayouts } from './payouts.js';
@@ -759,6 +760,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     if (!['aupair', 'family', 'agency', 'ambassador'].includes(role)) throw bad('Choose au pair or host family.');
     const partner = role === 'agency' || role === 'ambassador';
     if (!str(name)) throw bad('Name is required.');
+    if (!partner && (findContacts(name).length || findContacts(city).length)) throw bad("Contact details aren't allowed on PairMundo profiles. Please enter just your name and city.");
     // An ambassador's referral code, typed in or carried over from their link.
     let ambassador = str(req.body?.ref_code) && !partner ? ambassadorByCode(referralCode(req.body.ref_code)) : null;
     if (str(req.body?.ref_code) && !partner && !ambassador) throw bad('That referral code is not valid. Check it, or leave it empty.');
@@ -942,6 +944,8 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
   api.put('/me', requireAuth, wrap((req) => {
     const body = req.body || {};
     const u = req.user;
+    // Contact details aren't allowed in profiles; refused before anything is saved.
+    if (['aupair', 'family'].includes(u.role)) refuseContacts(u, contactFieldsOf(body));
     tx(db, () => {
       // News emails from PairMundo (the admin's messages), on or off.
       if ('news_emails' in body) db.prepare('UPDATE users SET news_emails = ? WHERE id = ?').run(body.news_emails ? 1 : 0, u.id);
@@ -993,10 +997,8 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
   // Only the person can delete their own account. Nobody deletes, moves or takes away anyone else's: when an agency
   // deletes its account, its families and au pairs keep theirs, with their matches, messages, placements and reviews,
   // and its space closes so they use PairMundo like everyone else (no approval to wait for, no hidden contacts).
-  api.delete('/me', requireAuth, wrap((req, res) => {
-    const u = req.user;
-    if (u.role === 'admin') throw forbidden('Admin accounts cannot be deleted here.');
-    if (!verifyPassword(String(req.body?.password || ''), u.password_hash)) throw new HttpError(401, 'Wrong password.');
+  // The admin uses it too, for members who keep putting contact details in their profile after a warning.
+  const deleteAccount = (u) => {
     const photos = photosOf(u).filter(storage.owns);
     const spaces = u.role === 'agency' ? db.prepare("SELECT * FROM ambassadors WHERE user_id = ? AND kind = 'agency'").all(u.id) : [];
     const members = spaces.filter((a) => a.active).flatMap((a) => db.prepare("SELECT id FROM users WHERE ref_code = ? AND role IN ('aupair', 'family')").all(a.code)
@@ -1018,6 +1020,12 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     });
     for (const p of photos) storage.remove(p);
     for (const m of members) notify(m.id, 'agency', '{agency} left PairMundo. Your account, matches, messages and placements stay yours.', { agency: m.agency }, '#/discover');
+  };
+  api.delete('/me', requireAuth, wrap((req, res) => {
+    const u = req.user;
+    if (u.role === 'admin') throw forbidden('Admin accounts cannot be deleted here.');
+    if (!verifyPassword(String(req.body?.password || ''), u.password_hash)) throw new HttpError(401, 'Wrong password.');
+    deleteAccount(u);
     res.set('Set-Cookie', 'sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
     return { ok: true };
   }));
@@ -1907,6 +1915,10 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       console.log(`Photo rejected for user ${req.user.id}: ${check.category}`);
       throw bad("This photo can't be used on PairMundo. Please choose a different one.");
     }
+    if (check?.contact_details && ['aupair', 'family'].includes(req.user.role)) {
+      contactAttempt(req.user, 'photo', `Photo: ${check.contact_text || check.note || 'contact details'}`);
+      throw new HttpError(400, translate(req.user.lang || 'en', PHOTO_REFUSED, { what: String(check.contact_text || '').slice(0, 80) || translate(req.user.lang || 'en', 'contact details') }), 'contact_details');
+    }
     // Children may appear only with their parents' permission (see the Terms); the app asks, then uploads again.
     if (check?.category === 'child_in_photo' && req.body?.child_permission !== true) {
       throw new HttpError(400, "This photo shows children. Please confirm you are their parent or guardian, or have their parents' permission, to post it.", 'child_permission');
@@ -1918,6 +1930,8 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       db.prepare('INSERT INTO reports (reporter_id, target_user_id, reason) VALUES (?,?,?)')
         .run(admin?.id ?? req.user.id, req.user.id, `Automatic photo check (${check.category}): ${check.note} Photo: ${url}`);
     }
+    // Checked already, so the admin's contact scan skips it.
+    if (check && !check.failed) db.prepare('INSERT OR IGNORE INTO contact_photo_scans (url, user_id, found) VALUES (?,?,0)').run(url, req.user.id);
     // Read the list again after the upload, in case another upload finished meanwhile.
     const photos = [...keep(photosOf(getUser(req.user.id))), url];
     setPhotos(req.user.id, photos);
@@ -1936,6 +1950,234 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     return { photos: next };
   }));
 
+
+  // ---------- contact details in profiles ----------
+  // Members talk through PairMundo, so profiles can't carry phone numbers, emails, links or social handles, in the
+  // text or in photos (Badji, 2 Dec 2026). contacts.js finds them in text; the photo check (moderation.js) reads them
+  // in pictures. Saving a profile or uploading a photo with them is refused and recorded as an attempt. For profiles
+  // made before this, Admin → Contact details lists every hit (text now, photos after a scan) so the admin can look
+  // first, dismiss false hits, then remove what's left and warn the member. A warned member who tries again is
+  // flagged there, with a button to delete the account. Nothing is removed, sent or deleted without the admin.
+  const CONTACT_REFUSED = "Contact details aren't allowed on PairMundo profiles. Please remove {what} from {field} and save again. Families and au pairs talk through PairMundo, and repeated attempts can lead to your account being deleted.";
+  const PHOTO_REFUSED = "This photo shows contact details ({what}). PairMundo profiles can't show phone numbers, emails, links or social media handles. Please choose a different photo. Repeated attempts can lead to your account being deleted.";
+  const textHash = (t) => createHash('sha256').update(String(t ?? '')).digest('hex').slice(0, 24);
+  const admins = () => db.prepare("SELECT id FROM users WHERE role = 'admin'").all();
+  /** Records a refused save or upload. A member warned before is flagged to the admins. */
+  const contactAttempt = (u, source, detail) => {
+    db.prepare("INSERT INTO contact_strikes (user_id, kind, source, detail) VALUES (?, 'attempt', ?, ?)").run(u.id, source, String(detail).slice(0, 500));
+    if (db.prepare("SELECT 1 FROM contact_strikes WHERE user_id = ? AND kind = 'warning'").get(u.id)) {
+      for (const a of admins()) notify(a.id, 'moderation', '{name} tried to add contact details to their profile again after a warning.', { name: u.name }, '#/admin/contacts');
+    }
+  };
+  /** Throws (and records an attempt) if what a member is about to save has contact details. */
+  const refuseContacts = (u, fields) => {
+    for (const [field, text] of fields) {
+      const hits = findContacts(text);
+      if (!hits.length) continue;
+      contactAttempt(u, 'text', `${PROFILE_TEXT_FIELDS[field] || field}: ${hits.map((h) => h.match).join(' · ')}`);
+      const lang = u.lang || 'en';
+      throw new HttpError(400, translate(lang, CONTACT_REFUSED, {
+        what: [...new Set(hits.map((h) => translate(lang, KIND_LABEL[h.kind])))].join(', ') + ` (“${hits[0].match}”)`,
+        field: `“${translate(lang, PROFILE_TEXT_FIELDS[field] || field)}”` }), 'contact_details');
+    }
+  };
+  /** The text a PUT /me body would save, as [field, text] pairs. */
+  const contactFieldsOf = (body) => {
+    const p = body?.profile || {};
+    const out = ['name', 'city'].filter((k) => typeof body?.[k] === 'string').map((k) => [k, body[k]]);
+    for (const k of ['bio', 'education', 'goal', 'ideal_family']) if (typeof p[k] === 'string') out.push([k, p[k]]);
+    if (Array.isArray(p.certificates)) out.push(['certificates', p.certificates.map((c) => (typeof c?.detail === 'string' ? c.detail : '')).join('\n')]);
+    return out;
+  };
+  const profileRow = (u) => (u.role === 'aupair' ? db.prepare('SELECT * FROM aupair_profiles WHERE user_id = ?').get(u.id)
+    : u.role === 'family' ? db.prepare('SELECT * FROM family_profiles WHERE user_id = ?').get(u.id) : null);
+  /** Text hits in one member's profile, leaving out ones the admin dismissed. */
+  const textHitsOf = (u) => scanProfile(u, profileRow(u))
+    .filter((f) => !db.prepare('SELECT 1 FROM contact_dismissed WHERE user_id = ? AND field = ? AND text_hash = ?').get(u.id, f.field, textHash(f.text)));
+  const MEMBERS = "role IN ('aupair', 'family') AND demo = 0";
+  const strikeSummary = (id) => ({
+    warnings: db.prepare("SELECT COUNT(*) n FROM contact_strikes WHERE user_id = ? AND kind = 'warning'").get(id).n,
+    attempts: db.prepare("SELECT COUNT(*) n FROM contact_strikes WHERE user_id = ? AND kind = 'attempt'").get(id).n,
+  });
+  const memberView = (u) => ({ id: u.id, name: u.name, role: u.role, country: u.country, email: u.email, suspended: !!u.suspended, ...strikeSummary(u.id) });
+  /** Warned members who were refused again afterwards. */
+  const repeatOffenders = () => db.prepare(`SELECT u.*, w.warned_at, w.warning_id FROM users u
+      JOIN (SELECT user_id, MAX(id) warning_id, MAX(created_at) warned_at FROM contact_strikes WHERE kind = 'warning' GROUP BY user_id) w ON w.user_id = u.id
+      WHERE EXISTS (SELECT 1 FROM contact_strikes a WHERE a.user_id = u.id AND a.kind = 'attempt' AND a.id > w.warning_id) ORDER BY w.warned_at DESC`).all();
+
+  // The photo scan: every member's photo not checked yet goes through the photo check, one at a time.
+  const photoScan = { running: false, done: 0, total: 0, found: 0, failed: 0, error: null, started_at: null, finished_at: null };
+  const runPhotoScan = async () => {
+    if (photoScan.running || !moderator) return;
+    const todo = db.prepare(`SELECT id, photos, photo_url FROM users WHERE ${MEMBERS}`).all()
+      .flatMap((u) => photosOf(u).filter((p) => storage.owns(p)).map((url) => ({ user_id: u.id, url })))
+      .filter((p) => !db.prepare('SELECT 1 FROM contact_photo_scans WHERE url = ?').get(p.url));
+    Object.assign(photoScan, { running: true, done: 0, total: todo.length, found: 0, failed: 0, error: null, started_at: new Date().toISOString(), finished_at: null });
+    try {
+      for (const p of todo) {
+        try {
+          const { buf, type } = await storage.read(p.url);
+          const check = await moderator(buf, type);
+          if (check.failed) { photoScan.failed++; photoScan.error = 'The photo check failed for some photos (they will be tried again next scan).'; continue; }
+          const found = check.contact_details ? 1 : 0;
+          db.prepare('INSERT OR REPLACE INTO contact_photo_scans (url, user_id, found, note) VALUES (?,?,?,?)')
+            .run(p.url, p.user_id, found, found ? String(check.contact_text || check.note || '').slice(0, 300) : null);
+          photoScan.found += found;
+        } catch (e) { photoScan.failed++; photoScan.error = String(e.message).slice(0, 200); }
+        finally { photoScan.done++; }
+      }
+    } finally { photoScan.running = false; photoScan.finished_at = new Date().toISOString(); }
+  };
+
+  const CONTACT_WARNING_SUBJECT = 'Please keep contact details off your PairMundo profile';
+  const contactWarningText = (u, removed) => `Hi ${firstName(u.name) || 'there'},
+
+We found contact details in your PairMundo profile and removed them:
+${removed.map((r) => `• ${r}`).join('\n')}
+
+To keep everyone safe, families and au pairs get to know each other through PairMundo. Profiles can't show phone numbers, email addresses, links or social media handles, in the text or in photos.
+
+Your profile is still live and nothing else has changed. Please don't add contact details again: next time, your account will be deleted.
+
+Once you match, you can chat, video call and agree your placement right in the app.
+
+Thanks for understanding,
+Badji
+PairMundo`;
+  const CONTACT_IMAGE = 'keep-it-on-pairmundo.jpg';
+  const warningEmail = (u, text) => withMedia({ to: u.email, subject: CONTACT_WARNING_SUBJECT, text },
+    { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo: no phone numbers, emails or social handles in profiles', base: publicBase(), lang: 'en',
+      cta: { label: 'Check my profile', link: `${publicBase()}/#/profile` } });
+  const warningJob = { running: false, error: null };
+  const drainWarnings = async () => {
+    if (warningJob.running) return;
+    warningJob.running = true; warningJob.error = null;
+    try {
+      for (;;) {
+        const s = db.prepare("SELECT * FROM contact_strikes WHERE kind = 'warning' AND email_status = 'pending' ORDER BY id LIMIT 1").get();
+        if (!s) break;
+        const u = getUser(s.user_id);
+        const set = (v) => db.prepare('UPDATE contact_strikes SET email_status = ? WHERE id = ?').run(v, s.id);
+        if (!u?.email_verified) { set('skipped'); continue; }
+        try { await mailer(warningEmail(u, contactWarningText(u, json.parse(s.detail, [])))); set('sent'); }
+        catch (e) { set('failed'); warningJob.error = String(e.message).slice(0, 300); console.error('Contact warning email failed:', e.message); break; }
+        await new Promise((res) => setTimeout(res, Number(process.env.INVITE_GAP_MS ?? 600)));
+      }
+    } finally { warningJob.running = false; }
+  };
+  /** Removes a member's contact details (text and flagged photos) and warns them in the app, by push and by email. */
+  const removeAndWarn = (u, adminId) => {
+    const removed = [];
+    const photos = [];
+    tx(db, () => {
+      const p = profileRow(u);
+      const table = u.role === 'aupair' ? 'aupair_profiles' : 'family_profiles';
+      for (const f of textHitsOf(u)) {
+        removed.push(`${f.label}: ${f.hits.map((h) => h.match).join(', ')}`);
+        if (f.field === 'name' || f.field === 'city') {
+          const v = redactContacts(u[f.field]).replace(/\s*\[contact removed\]\s*/g, ' ').replace(/\s+/g, ' ').trim();
+          db.prepare(`UPDATE users SET ${f.field} = ? WHERE id = ?`).run(f.field === 'name' ? v || firstName(u.name).replace(/[^\p{L}' -]/gu, '') || 'Member' : v || null, u.id);
+        } else if (f.field === 'certificates') {
+          const certs = json.parse(p.certificates, []).map((c) => (c?.detail ? { ...c, detail: redactContacts(c.detail) } : c));
+          db.prepare('UPDATE aupair_profiles SET certificates = ? WHERE user_id = ?').run(JSON.stringify(certs), u.id);
+        } else {
+          db.prepare(`UPDATE ${table} SET ${f.field} = ? WHERE user_id = ?`).run(redactContacts(p[f.field]), u.id);
+        }
+      }
+      const flagged = db.prepare("SELECT * FROM contact_photo_scans WHERE user_id = ? AND found = 1 AND status = 'open'").all(u.id);
+      if (flagged.length) {
+        const current = photosOf(getUser(u.id));
+        const gone = new Set(flagged.map((f) => f.url));
+        setPhotos(u.id, current.filter((x) => !gone.has(x)));
+        for (const f of flagged) {
+          db.prepare("UPDATE contact_photo_scans SET status = 'removed' WHERE url = ?").run(f.url);
+          if (current.includes(f.url)) { photos.push(f.url); removed.push(`A photo${f.note ? ` showing “${f.note}”` : ''}`); }
+        }
+      }
+      if (!removed.length) return;
+      const text = contactWarningText(u, removed);
+      db.prepare("INSERT INTO contact_strikes (user_id, kind, source, detail, email_status) VALUES (?, 'warning', ?, ?, 'pending')")
+        .run(u.id, photos.length ? 'photo' : 'text', JSON.stringify(removed));
+      // The card at the top of the app, kept out of the admin's "Message users" history.
+      const mid = Number(db.prepare('INSERT INTO admin_messages (subject, text, link, image, audience, email, sent, created_by) VALUES (?,?,?,?,?,?,?,?)')
+        .run(CONTACT_WARNING_SUBJECT, text, '#/profile', CONTACT_IMAGE, JSON.stringify({ contact_warning: true, user_id: u.id }), 1, 1, adminId).lastInsertRowid);
+      db.prepare('INSERT INTO admin_message_recipients (message_id, user_id) VALUES (?,?)').run(mid, u.id);
+      notify(u.id, 'moderation', 'We removed contact details from your profile. Please read our message: adding them again will get your account deleted.', {}, '#/profile');
+    });
+    for (const url of photos) storage.remove(url);
+    return removed;
+  };
+  const contactDeletionEmail = (u) => withMedia({ to: u.email, subject: 'Your PairMundo account has been deleted', text: `Hi ${firstName(u.name) || 'there'},
+
+We warned you that PairMundo profiles can't carry contact details, and that adding them again would get your account deleted. You added them again, so we have deleted your PairMundo account.
+
+Badji
+PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: publicBase(), lang: 'en' });
+
+  api.get('/admin/contacts', requireRole('admin'), wrap(() => {
+    const users = db.prepare(`SELECT * FROM users WHERE ${MEMBERS} ORDER BY created_at DESC`).all();
+    const text = users.map((u) => ({ user: memberView(u), fields: textHitsOf(u).map((f) => ({ field: f.field, label: f.label, text: f.text, hits: f.hits.map((h) => ({ kind: h.kind, match: h.match })) })) }))
+      .filter((r) => r.fields.length);
+    const photos = db.prepare(`SELECT s.url, s.note, s.scanned_at, u.* FROM contact_photo_scans s JOIN users u ON u.id = s.user_id
+        WHERE s.found = 1 AND s.status = 'open' ORDER BY s.scanned_at DESC`).all()
+      .filter((r) => photosOf(r).includes(r.url))
+      .map((r) => ({ url: r.url, note: r.note, scanned_at: r.scanned_at, user: memberView(r) }));
+    const unscanned = users.reduce((n, u) => n + photosOf(u).filter((p) => storage.owns(p) && !db.prepare('SELECT 1 FROM contact_photo_scans WHERE url = ?').get(p)).length, 0);
+    return {
+      text, photos,
+      photo_scan: { ...photoScan, available: !!moderator, unscanned },
+      offenders: repeatOffenders().map((u) => ({ user: memberView(u), warned_at: u.warned_at,
+        attempts: db.prepare("SELECT source, detail, created_at FROM contact_strikes WHERE user_id = ? AND kind = 'attempt' AND id > ? ORDER BY id DESC LIMIT 5").all(u.id, u.warning_id) })),
+      warned: db.prepare(`SELECT s.created_at, s.email_status, s.detail, u.id, u.name, u.role, u.country FROM contact_strikes s JOIN users u ON u.id = s.user_id
+        WHERE s.kind = 'warning' ORDER BY s.id DESC LIMIT 50`).all().map((w) => ({ ...w, detail: json.parse(w.detail, []) })),
+      attempts: db.prepare("SELECT COUNT(*) n FROM contact_strikes WHERE kind = 'attempt' AND created_at >= datetime('now', '-30 days')").get().n,
+      email_job: { ...warningJob },
+    };
+  }));
+  api.post('/admin/contacts/photo-scan', requireRole('admin'), wrap(() => {
+    if (!moderator) throw bad('The photo check is off: set ANTHROPIC_API_KEY on the server first.');
+    runPhotoScan();
+    return { ...photoScan };
+  }));
+  // Marks a hit as not contact details: a text field (until its text changes) or a photo.
+  api.post('/admin/contacts/dismiss', requireRole('admin'), wrap((req) => {
+    const b = req.body || {};
+    if (b.photo_url) {
+      db.prepare("UPDATE contact_photo_scans SET status = 'dismissed' WHERE url = ?").run(String(b.photo_url));
+      return { ok: true };
+    }
+    const u = getUser(b.user_id);
+    if (!u) throw notFound();
+    const f = scanProfile(u, profileRow(u)).find((x) => x.field === b.field);
+    if (!f) throw bad('That field has no contact details now.');
+    db.prepare('INSERT OR IGNORE INTO contact_dismissed (user_id, field, text_hash) VALUES (?,?,?)').run(u.id, f.field, textHash(f.text));
+    return { ok: true };
+  }));
+  // Removes what's listed for these members and warns each of them.
+  api.post('/admin/contacts/warn', requireRole('admin'), wrap((req) => {
+    const ids = [...new Set((Array.isArray(req.body?.user_ids) ? req.body.user_ids : []).map(Number).filter(Boolean))].slice(0, 500);
+    if (!ids.length) throw bad('Pick who to warn.');
+    const done = [];
+    for (const id of ids) {
+      const u = getUser(id);
+      if (!u || !['aupair', 'family'].includes(u.role)) continue;
+      const removed = removeAndWarn(u, req.user.id);
+      if (removed.length) done.push({ id: u.id, name: u.name, removed });
+    }
+    drainWarnings();
+    return { warned: done.length, members: done };
+  }));
+  api.post('/admin/contacts/emails/resume', requireRole('admin'), wrap(() => { drainWarnings(); return { ok: true }; }));
+  // Deletes a member who was warned and tried again. The admin confirms in the page first.
+  api.post('/admin/contacts/:id/delete', requireRole('admin'), wrap(async (req) => {
+    const u = getUser(req.params.id);
+    if (!u || !['aupair', 'family'].includes(u.role)) throw notFound();
+    if (req.body?.confirm !== true) throw bad('Confirm the deletion.');
+    if (!repeatOffenders().some((o) => o.id === u.id)) throw bad('Only members who were warned and tried again can be deleted here.');
+    deleteAccount(u);
+    if (u.email_verified) await mailer(contactDeletionEmail(u)).catch((e) => console.error('Deletion email failed:', e.message));
+    return { ok: true, deleted: u.name };
+  }));
 
   // ---------- favorites ----------
   api.get('/favorites', requireAuth, wrap((req) => ({
@@ -3499,6 +3741,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       placements_completed: n(`SELECT COUNT(*) n FROM placements WHERE status = 'completed' AND family_id NOT IN ${FAKE_IDS} AND aupair_id NOT IN ${FAKE_IDS}`),
       reviews: n(`SELECT COUNT(*) n FROM reviews WHERE reviewer_id NOT IN ${FAKE_IDS} AND reviewee_id NOT IN ${FAKE_IDS}`),
       open_reports: n("SELECT COUNT(*) n FROM reports WHERE status = 'open'"),
+      contact_offenders: repeatOffenders().length,
       waitlist: n('SELECT COUNT(*) n FROM waitlist'),
       sitter_interest: Object.fromEntries([...SITTER_ANSWERS, null].map((a) => [a ?? 'unanswered',
         n(`SELECT COUNT(*) n FROM users u JOIN family_profiles f ON f.user_id = u.id WHERE ${REAL} AND u.role = 'family' AND f.wants_sitter ${a ? '= ?' : 'IS NULL'}`, ...(a ? [a] : []))])),
@@ -3805,7 +4048,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       (SELECT COUNT(*) FROM admin_message_recipients r WHERE r.message_id = m.id AND r.seen_at IS NOT NULL) seen,
       (SELECT COUNT(*) FROM admin_message_recipients r WHERE r.message_id = m.id AND r.email_status = 'sent') emailed,
       (SELECT COUNT(*) FROM admin_message_recipients r WHERE r.message_id = m.id AND r.email_status = 'pending') email_pending
-    FROM admin_messages m ORDER BY m.id DESC LIMIT 20`).all().map((h) => ({ ...h, audience: json.parse(h.audience, {}) }));
+    FROM admin_messages m WHERE m.audience NOT LIKE '%"contact_warning"%' ORDER BY m.id DESC LIMIT 20`).all().map((h) => ({ ...h, audience: json.parse(h.audience, {}) }));
   const readMessage = (body) => {
     const text = str(body?.text, 1500);
     if (!text || text.length < 10) throw bad('Write a message of at least 10 characters.');

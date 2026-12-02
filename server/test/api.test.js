@@ -44,7 +44,7 @@ const completeProfile = async (token, id, name = 'me') => {
   assert.equal((await call(token, 'PUT', '/me', { profile: { bio: `Hi, I am ${name}.` } })).status, 200);
 };
 /** Signs up, confirms the email and, unless `complete` is false, fills in the profile basics. */
-const register = async (email, role, country, name = email, { complete = true } = {}) => {
+const register = async (email, role, country, name = email.split('@')[0], { complete = true } = {}) => {
   const r = await call(null, 'POST', '/auth/register', { email, password: 'password123', role, name, country });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   const v = await call(r.body.token, 'POST', '/auth/verify-email', { code: lastCode(email) });
@@ -750,7 +750,7 @@ test('Family Pass on the website: Stripe Checkout link, and the pass once paid (
     return { status: res.status, body: await res.json() };
   };
   const reg = async (email, role, extra = {}) => (await (await fetch(`${b2}/auth/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password: 'password123', role, name: email, country: 'DE', ...extra }) })).json());
+    body: JSON.stringify({ email, password: 'password123', role, name: email.split('@')[0], country: 'DE', ...extra }) })).json());
   try {
     const fam = await reg('pay@test.io', 'family', { ref_code: 'payco' });
     const ap = await reg('payap@test.io', 'aupair');
@@ -819,7 +819,7 @@ test('Family Pass in-app purchase: checked with RevenueCat, counted once, refund
     const res = await fetch(b2 + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, body: await res.json() };
   };
-  const reg = async (email, role) => (await call2(null, 'POST', '/auth/register', { email, password: 'password123', role, name: email, country: 'DE' })).body;
+  const reg = async (email, role) => (await call2(null, 'POST', '/auth/register', { email, password: 'password123', role, name: email.split('@')[0], country: 'DE' })).body;
   try {
     const fam = await reg('iap@test.io', 'family');
     const ap = await reg('iapap@test.io', 'aupair');
@@ -885,7 +885,7 @@ test('Rematch Guarantee: bought once, covers one placement, and a placement that
     const res = await fetch(b2 + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, body: await res.json() };
   };
-  const reg = async (email, role) => (await call2(null, 'POST', '/auth/register', { email, password: 'password123', role, name: email, country: 'SE' })).body;
+  const reg = async (email, role) => (await call2(null, 'POST', '/auth/register', { email, password: 'password123', role, name: email.split('@')[0], country: 'SE' })).body;
   const placement = (fam, ap, status, start) => Number(db2.prepare(`INSERT INTO placements (aupair_id, family_id, country, start_date, end_date, weekly_hours, pocket_money, status, created_by)
     VALUES (?, ?, 'SE', date('now', ?), date('now', '+300 days'), 25, 5000, ?, ?)`).run(ap.user.id, fam.user.id, start, status, fam.user.id).lastInsertRowid);
   const passDays = async (token) => { const p = (await call2(token, 'GET', '/family-pass')).body; return p.active ? Math.round((new Date(p.ends_at.replace(' ', 'T') + 'Z') - Date.now()) / 86400000) : 0; };
@@ -1000,7 +1000,7 @@ test('ambassadors: referral codes at sign-up, rewards counted once, monthly cap,
 
   // A wrong code stops sign-up, so a typo gets fixed; a right one is saved in any case and spacing.
   const regRef = async (email, role, code = ' ana-co ') => {
-    const res = await call(null, 'POST', '/auth/register', { email, password: 'password123', role, name: email, country: 'CO', ref_code: code });
+    const res = await call(null, 'POST', '/auth/register', { email, password: 'password123', role, name: email.split('@')[0], country: 'CO', ref_code: code });
     if (res.status !== 201) return res;
     await call(res.body.token, 'POST', '/auth/verify-email', { code: lastCode(email) });
     return { token: res.body.token, id: res.body.user.id };
@@ -1039,7 +1039,7 @@ test('ambassadors: referral codes at sign-up, rewards counted once, monthly cap,
   assert.equal(mine.link, 'https://pairmundo.com/?ref=ANA-CO');
   assert.deepEqual([mine.this_month.aupairs, mine.this_month.profiles, mine.total.earned_cents], [1, 1, 200]);
   // They see each person they brought and which step is left, by short name only.
-  assert.deepEqual(mine.people, [{ name: 'refap@test.io', role: 'aupair', country: 'CO', joined: mine.people[0].joined,
+  assert.deepEqual(mine.people, [{ name: 'refap', role: 'aupair', country: 'CO', joined: mine.people[0].joined,
     email_confirmed: true, profile_complete: true, id_verified: true, counted: true }]);
   assert.ok(!JSON.stringify(mine.people).includes('"email"'));
   assert.equal((await call(ap.token, 'GET', '/me/ambassador')).status, 404);
@@ -1749,7 +1749,7 @@ test('gift days: an ambassador code gives families free days to use within 12 mo
   testDb.prepare("INSERT OR IGNORE INTO users (email, password_hash, role, name, email_verified) VALUES ('admin4@test.io', ?, 'admin', 'Admin', 1)").run(hashPassword('password123'));
   const admin = (await call(null, 'POST', '/auth/login', { email: 'admin4@test.io', password: 'password123' })).body.token;
   const regRef = async (email, role, code) => {
-    const res = await call(null, 'POST', '/auth/register', { email, password: 'password123', role, name: email, country: 'SE', ref_code: code });
+    const res = await call(null, 'POST', '/auth/register', { email, password: 'password123', role, name: email.split('@')[0], country: 'SE', ref_code: code });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     await call(res.body.token, 'POST', '/auth/verify-email', { code: lastCode(email) });
     return { token: res.body.token, id: res.body.user.id };
@@ -1865,7 +1865,7 @@ test('launch email: only when pressed on launch day, once per person, in their l
     const res = await fetch(b2 + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, body: await res.json() };
   };
-  const reg = async (email, role, lang = 'en') => (await call2(null, 'POST', '/auth/register', { email, password: 'password123', role, name: email, country: 'DE' }, { 'Accept-Language': lang })).body;
+  const reg = async (email, role, lang = 'en') => (await call2(null, 'POST', '/auth/register', { email, password: 'password123', role, name: email.split('@')[0], country: 'DE' }, { 'Accept-Language': lang })).body;
   try {
     // Before launch: a family on the waitlist and a family with an account both save early free days.
     await call2(null, 'POST', '/waitlist', { email: 'wl-fam@test.io', role: 'family' }, { 'Accept-Language': 'es' });
@@ -2319,10 +2319,10 @@ test('agency spaces: closed network, hidden contact details, introduction log an
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.deepEqual([r.body.closed_network, r.body.mask_contacts, r.body.covers_pass], [1, 1, 1]);
   const join = async (email, role, ref_code) => {
-    const res = await call(null, 'POST', '/auth/register', { email, password: 'password123', role, name: `${role} ${email}`, country: 'AU', ref_code });
+    const res = await call(null, 'POST', '/auth/register', { email, password: 'password123', role, name: `${role} ${email.split('@')[0]}`, country: 'AU', ref_code });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     await call(res.body.token, 'POST', '/auth/verify-email', { code: lastCode(email) });
-    await completeProfile(res.body.token, res.body.user.id, email);
+    await completeProfile(res.body.token, res.body.user.id, email.split('@')[0]);
     return { token: res.body.token, id: res.body.user.id };
   };
   const fam = await join('spacefam@test.io', 'family', 'DREAMDEMO');
@@ -2437,10 +2437,10 @@ test('agency approval: families wait for their agency, which tracks each one thr
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.equal(r.body.approve_families, 1);
   const join = async (email, role) => {
-    const res = await call(null, 'POST', '/auth/register', { email, password: 'password123', role, name: `${role} ${email}`, country: 'AU', ref_code: 'GATEDEMO' });
+    const res = await call(null, 'POST', '/auth/register', { email, password: 'password123', role, name: `${role} ${email.split('@')[0]}`, country: 'AU', ref_code: 'GATEDEMO' });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     await call(res.body.token, 'POST', '/auth/verify-email', { code: lastCode(email) });
-    await completeProfile(res.body.token, res.body.user.id, email);
+    await completeProfile(res.body.token, res.body.user.id, email.split('@')[0]);
     return { token: res.body.token, id: res.body.user.id };
   };
   const fam = await join('approvefam@test.io', 'family');
@@ -2485,10 +2485,10 @@ test('agency network: off by default, directory with fit, partners share closed 
     return { ...acct, amb: r.body.id };
   };
   const join = async (email, role, ref_code, country) => {
-    const res = await call(null, 'POST', '/auth/register', { email, password: 'password123', role, name: `${role} ${email}`, country, ref_code });
+    const res = await call(null, 'POST', '/auth/register', { email, password: 'password123', role, name: `${role} ${email.split('@')[0]}`, country, ref_code });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     await call(res.body.token, 'POST', '/auth/verify-email', { code: lastCode(email) });
-    await completeProfile(res.body.token, res.body.user.id, email);
+    await completeProfile(res.body.token, res.body.user.id, email.split('@')[0]);
     return { token: res.body.token, id: res.body.user.id };
   };
   const host = await agency('NORDHOST', 'Nord Host Families', 'is', 'boss@nordhost.test');

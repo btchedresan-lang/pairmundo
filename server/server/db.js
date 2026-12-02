@@ -945,6 +945,35 @@ CREATE TABLE IF NOT EXISTS guide_state (
   hidden INTEGER NOT NULL DEFAULT 0,
   snooze TEXT NOT NULL DEFAULT '{}'
 );
+-- Contact details (phone, email, links, handles) members put in their profile text or photos, which PairMundo
+-- doesn't allow (contacts.js). kind: warning (the admin removed them and warned the member) | attempt (a save or
+-- upload the server refused because it had contact details). Warned members who try again are flagged to the admin.
+CREATE TABLE IF NOT EXISTS contact_strikes (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('warning','attempt')),
+  source TEXT NOT NULL,                             -- text | photo
+  detail TEXT,                                      -- what was found, for the admin
+  email_status TEXT,                                -- warnings: pending | sent | failed | skipped (no confirmed email)
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_contact_strikes_user ON contact_strikes(user_id, kind);
+-- Profile photos already checked for contact details by the photo scan, and what it found.
+CREATE TABLE IF NOT EXISTS contact_photo_scans (
+  url TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  found INTEGER NOT NULL DEFAULT 0,
+  note TEXT,
+  status TEXT NOT NULL DEFAULT 'open',              -- for found photos: open | removed | dismissed
+  scanned_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- Text hits the admin marked "not contact details", so the scan stops listing them (until the text changes).
+CREATE TABLE IF NOT EXISTS contact_dismissed (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  field TEXT NOT NULL,
+  text_hash TEXT NOT NULL,
+  PRIMARY KEY (user_id, field, text_hash)
+);
 CREATE INDEX IF NOT EXISTS idx_requests_to ON match_requests(to_user, status);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read);
 `;
