@@ -6,6 +6,8 @@ let me = null; // { user, profile, rating, counts }
 let pollTimer = null;
 
 // ---------- reference data ----------
+// Countries in Europe (EU, EEA, Switzerland, the UK and the rest of the continent), for picking agencies by region.
+const EUROPE = new Set('AD AL AT BA BE BG BY CH CY CZ DE DK EE ES FI FR GB GR HR HU IE IS IT LI LT LU LV MC MD ME MK MT NL NO PL PT RO RS SE SI SK SM UA VA XK'.split(' '));
 const COUNTRIES = {
   AD: 'Andorra', AE: 'United Arab Emirates', AF: 'Afghanistan', AG: 'Antigua and Barbuda', AL: 'Albania', AM: 'Armenia', AO: 'Angola',
   AR: 'Argentina', AT: 'Austria', AU: 'Australia', AZ: 'Azerbaijan', BA: 'Bosnia and Herzegovina', BB: 'Barbados', BD: 'Bangladesh',
@@ -619,13 +621,13 @@ function landing() {
     ['🎯', tr('Smart matching'), tr('A match score that weighs languages, dates, childcare experience, destination wishes and program eligibility, with the reasons shown.')],
     ['⭐', tr('Two-way reviews'), tr('Families and au pairs rate each other after a real placement. Reviews stay hidden until both sides submit, so they are honest.')],
     ['🛂', tr('Program rules built in'), tr('Age limits, maximum hours and minimum pocket money for each country are checked before a placement can be agreed.')],
-    ['💬', tr('Safe messaging'), tr('Chat opens only when you match, so nobody can message you out of the blue. Report anything suspicious in one click.')],
+    ['💬', tr('Safe messaging'), tr('Chat opens only when you match, so nobody can message you out of the blue. Phone numbers, emails and social handles stay out of chats until a placement is confirmed. Report anything suspicious in one click.')],
     ['✅', tr('Placement checklist'), tr('Contract, visa, insurance, travel, language course and check-ins tracked for both sides.')],
     ['🛡️', tr('Verified profiles'), tr('Members can verify their ID with a passport or ID card and a selfie, and program staff check references and backgrounds. The badges show on every profile.')],
     ['🌍', tr('In your language'), tr('PairMundo speaks English, Swedish, Spanish, French, German and Portuguese, and so do the emails it sends you.')]]
     .map(([i, t, d]) => `<div class="card feature"><div class="icon">${i}</div><h3>${t}</h3><p class="muted">${d}</p></div>`).join('')}
     </div>
-    <section class="card wait-card" style="margin-top:32px"><h2>${tr('Get the app at launch')}</h2>${waitForm('wait2')}<div id="waitMsg2"></div></section>`);
+    <section class="card wait-card" style="margin-top:32px"><h2>${tr('Get the app')}</h2>${waitForm('wait2')}<div id="waitMsg2"></div></section>`);
   earlyOfferNote('earlyOffer');
   appAvailability();
   heroMotion();
@@ -827,7 +829,7 @@ views.agency = async () => {
       : amb.space.aupair_criteria ? tr('Your families see your au pairs, and au pairs on PairMundo who fit your criteria.') : tr('Your families see every au pair on PairMundo, yours first labelled "Prepared & approved by {agency}".', { agency: esc(amb.name) })],
     [true, amb.space.family_criteria?.only_own || (amb.space.closed_network && !amb.space.share_aupairs) ? tr('Your au pairs are shown only to your families and your partner agencies\' families.')
       : amb.space.family_criteria ? tr('Your au pairs are shown to your families, and to families on PairMundo who fit your criteria.') : tr('Your au pairs are shown to every family on PairMundo, labelled "Prepared & approved by {agency}".', { agency: esc(amb.name) })],
-    [amb.space.mask_contacts, tr('Contact details are hidden in chats until a placement is confirmed.')],
+    [true, tr('Contact details are hidden in chats until a placement is confirmed.')],
     [amb.space.covers_pass, tr("Your families don't pay PairMundo for the Family Pass.")], [amb.space.approve_families, tr('You approve each family before they see your au pairs.')]].map(([on, label]) => `<li>${on ? '✓' : '–'} ${label}</li>`).join('')}</ul>
       <p class="muted small">${tr('Choose who sees whom below. To change the rest, email PairMundo.')}</p>
     ${(() => {
@@ -3569,7 +3571,7 @@ async function adminAmbassadors(head, id, qs) {
         <div class="field"><label>A family counts if they join within this many days of a delivery in that area</label><input name="bonus_days" type="number" min="0" max="365" step="1" value="${Number(a.bonus_days ?? 28)}"></div></div></fieldset>
     <fieldset class="agencyOnly" ${a.kind === 'agency' ? '' : 'hidden'}><legend>Agency space (for families and au pairs who join with this code)</legend>
       <label class="check"><input type="checkbox" name="closed_network" ${a.closed_network ? 'checked' : ''}> Closed network: they only meet each other, and nobody outside sees them</label>
-      <label class="check"><input type="checkbox" name="mask_contacts" ${a.mask_contacts ? 'checked' : ''}> Hide phone numbers, emails and social handles in their chats until a placement is confirmed</label>
+      <label class="check"><input type="checkbox" name="mask_contacts" ${a.mask_contacts ? 'checked' : ''}> Tell the agency each time one of its people tries to share contact details (they're blocked for everyone until a placement is confirmed)</label>
       <label class="check"><input type="checkbox" name="covers_pass" ${a.covers_pass ? 'checked' : ''}> Families don't need the Family Pass (they pay the agency instead)</label>
       <label class="check"><input type="checkbox" name="approve_families" ${a.approve_families ? 'checked' : ''}> The agency approves each family before they see any au pairs</label>
       <label class="check"><input type="checkbox" name="share_aupairs" ${a.share_aupairs ? 'checked' : ''}> Closed Loop: still show the agency's au pairs to every family on PairMundo (its families stay closed)</label>
@@ -3693,7 +3695,7 @@ async function adminAmbassadors(head, id, qs) {
   const ann = await api('/admin/agency-announce').catch(() => null);
   render(`${head}<div class="spread"><form id="monthPick" class="row"><label>Month</label><input type="month" name="month" value="${esc(month)}" style="width:auto"></form>
       <a class="btn sm" href="/api/admin/ambassadors.csv?month=${esc(month)}">⬇ Payout sheet for ${esc(month)} (CSV)</a></div>
-    <p class="muted small">Rewards: ${usd(rewards.profile)} per completed, ID-verified au pair profile (up to ${usd(rewards.profile_monthly_cap)} a month), ${usd(rewards.pass)} for a family's first Family Pass, ${usd(rewards.placement)} per referred side when a stay starts.</p>
+    <p class="muted small">Rewards are for ambassadors only. Partner agencies don't earn them (unless you ticked "Earns ambassador rewards" for one), so their Earned and Owed columns stay at zero. Ambassador rewards: ${usd(rewards.profile)} per completed, ID-verified au pair profile (up to ${usd(rewards.profile_monthly_cap)} a month), ${usd(rewards.pass)} for a family's first Family Pass, ${usd(rewards.placement)} per referred side when a stay starts.</p>
     ${pending.length ? `<div class="card table-wrap"><h3>📬 Flyer counts to approve (${pending.length})</h3>
       <p class="muted small">Sent by flyer distributors from their page. Approving adds the pay (at the rate when they sent it) to what you owe them; you can approve fewer flyers if a spot-check came up short. Rejecting needs a reason, which they see.</p>
       <table><tr><th>Distributor</th><th>Day</th><th>Area</th><th>Flyers</th><th>Pay</th><th>Sent</th><th></th></tr>
@@ -3718,7 +3720,7 @@ async function adminAmbassadors(head, id, qs) {
           ${u.role === 'agency' ? `<select data-join-pick="${u.id}" style="width:auto"><option value="">Add to agency…</option>${ambassadors.filter((x) => x.kind === 'agency').map((x) => `<option value="${x.id}" ${u.suggestion?.join === x.id ? 'selected' : ''}>${esc(x.name)} (${esc(x.code)})</option>`).join('')}</select>
           <button class="btn ghost sm" data-settle="${u.id}" data-action="join">Add</button>` : ''}</td></tr>`).join('')}</table>
       <button class="btn sm" id="settleAll" style="margin-top:10px">Settle all as suggested</button></div>` : ''}
-    ${upd?.recipients.length ? `<div class="card"><h3>Agency update email (November 2026)</h3>
+    ${upd?.recipients.length ? `<div class="card"><h3>Agency page update email (for agencies who haven't had it)</h3>
       <p class="muted small">Tells each agency what's new on its agency page. Each agency gets it once. Agencies without an email are skipped.</p>
       <div class="table-wrap"><table><tr><th>Agency</th><th>Goes to</th></tr>${upd.recipients.map((r) => `<tr><td>${esc(r.name)} <code>${esc(r.code)}</code></td><td>${r.to ? esc(r.to) : '<span class="muted">No email, skipped</span>'}</td></tr>`).join('')}</table></div>
       ${upd.sample ? `<details><summary>Read the email</summary><p><strong>${esc(upd.sample.subject)}</strong></p><pre style="white-space:pre-wrap">${esc(upd.sample.text)}</pre>
@@ -3731,17 +3733,17 @@ async function adminAmbassadors(head, id, qs) {
         <td>${r.notified_at ? `✓ Told ${fmtTime(r.notified_at)}` : r.account ? '<span class="chip">Will be told</span>' : '<span class="muted">Skipped</span>'}</td></tr>`).join('')}</table></div>
       ${race.recipients.some((r) => r.account && !r.notified_at) ? `<button class="btn sm" id="sendRace">Announce to ${race.recipients.filter((r) => r.account && !r.notified_at).length} agencies</button>` : ''}</div>` : ''}
     ${ann ? `<div class="card" id="annCard"><h3>📣 Send a note to agencies in the app</h3>
-      <p class="muted small">Each ticked agency gets this in its notifications (🔔) and as a push on its phone, linking to its agency page. <code>{code}</code> becomes the agency's own code. Only agencies with an account can get it. Agencies that send au pairs (or work both ways) are ticked for you.</p>
+      <p class="muted small">Each ticked agency gets this in its notifications (🔔) and as a push on its phone, linking to its agency page. <code>{code}</code> becomes the agency's own code. Only agencies with an account can get it. Agencies that send au pairs, work both ways or haven't said yet are ticked for you. New agencies choose "Works as" when they sign up; set it here for the others and it's saved straight away.</p>
       ${ann.agencies.length ? `<div class="field"><label>Note (up to 400 characters)</label><textarea id="annText" rows="4" maxlength="400">${esc(ann.sample)}</textarea></div>
-      <div class="row small" style="gap:12px;flex-wrap:wrap"><a href="#" id="annAll">Tick all</a><a href="#" id="annNone">Untick all</a></div>
+      <div class="row small" style="gap:12px;flex-wrap:wrap"><a href="#" id="annAll">Tick all</a><a href="#" id="annNone">Untick all</a><a href="#" id="annEurope">Tick only agencies in Europe</a><a href="#" id="annSending">Tick only sending and both-ways agencies</a></div>
       <div class="table-wrap"><table><tr><th></th><th>Agency</th><th>Country</th><th>Works as</th></tr>${ann.agencies.map((a) => `<tr>
-        <td><input type="checkbox" class="annPick" value="${a.id}" ${a.suggested ? 'checked' : ''} aria-label="${esc(a.name)}"></td>
+        <td><input type="checkbox" class="annPick" value="${a.id}" data-country="${esc(a.country || '')}" data-side="${esc(a.side || '')}" ${a.suggested ? 'checked' : ''} aria-label="${esc(a.name)}"></td>
         <td>${esc(a.name)} <code>${esc(a.code)}</code></td><td>${cname(a.country) || '—'}</td>
-        <td>${a.side === 'host' ? 'Host' : a.side === 'sending' ? 'Sending' : a.side === 'both' ? 'Both ways' : '<span class="muted">Not set</span>'}</td></tr>`).join('')}</table></div>
+        <td><select class="annSide" data-id="${a.id}" aria-label="Works as, ${esc(a.name)}">${options({ sending: 'Sends au pairs', host: 'Hosts families', both: 'Both ways' }, a.side || '', 'Not set')}</select></td></tr>`).join('')}</table></div>
       <button class="btn sm" id="annSend">Send to the ticked agencies</button>` : '<p class="muted small">No agency has an account yet.</p>'}
       ${ann.history.length ? `<details><summary>Sent before (${ann.history.length})</summary>${ann.history.map((h) => `<p class="small"><strong>${fmtTime(h.created_at)}</strong>, to ${h.sent}: ${esc(h.text)}<br><span class="muted">${esc(h.agencies.join(', '))}</span></p>`).join('')}</details>` : ''}</div>` : ''}
     ${nudge?.short.length ? `<div class="card"><h3>📉 Agencies with fewer than ${nudge.below} au pairs (${nudge.short.length} of ${nudge.agencies})</h3>
-      <p class="muted small">Each partner agency should have at least ${nudge.target} au pairs on PairMundo before launch. Press <strong>Preview and send</strong>: you see the email as the agency will (the offer to upload their list for them, once, for free, with their own count and the <a href="${esc(nudge.one_pager)}" target="_blank">one-pager</a> embedded), can change the words, and send it from PairMundo. It comes from "Badji from PairMundo", and replies go to ${esc(nudge.reply_to)}. When they send the list, open the agency and paste it under "Upload their list for them".</p>
+      <p class="muted small">Each partner agency should have at least ${nudge.target} au pairs on PairMundo, so the families signing up have plenty to choose from. Press <strong>Preview and send</strong>: you see the email as the agency will (the offer to upload their list for them, once, for free, with their own count and the <a href="${esc(nudge.one_pager)}" target="_blank">one-pager</a> embedded), can change the words, and send it from PairMundo. It comes from "Badji from PairMundo", and replies go to ${esc(nudge.reply_to)}. When they send the list, open the agency and paste it under "Upload their list for them".</p>
       <div class="table-wrap"><table><tr><th>Agency</th><th>Email</th><th>Au pairs</th><th>Families</th><th>Invited by them</th><th>On the waitlist</th><th></th></tr>${nudge.short.map((r) => `<tr>
         <td><a href="#/admin/ambassadors/${r.id}"><strong>${esc(r.name)}</strong></a> <code>${esc(r.code)}</code>${r.account ? '' : ' <span class="chip warn">No account</span>'}<div class="muted small">Added ${fmtDate(r.created_at)}</div></td>
         <td>${r.email ? esc(r.email) : '<span class="muted">None: add one under the agency</span>'}</td><td><strong>${r.aupairs}</strong> / ${nudge.target}</td><td>${r.families}</td><td>${r.invited}</td><td>${r.waitlist}</td>
@@ -3805,6 +3807,17 @@ async function adminAmbassadors(head, id, qs) {
     const picks = () => [...document.querySelectorAll('.annPick')];
     document.getElementById('annAll').onclick = (e) => { e.preventDefault(); picks().forEach((c) => { c.checked = true; }); };
     document.getElementById('annNone').onclick = (e) => { e.preventDefault(); picks().forEach((c) => { c.checked = false; }); };
+    // For notes about one region, like Stockholm families looking for European au pairs.
+    document.getElementById('annEurope').onclick = (e) => { e.preventDefault(); picks().forEach((c) => { c.checked = EUROPE.has(c.dataset.country); }); };
+    document.getElementById('annSending').onclick = (e) => { e.preventDefault(); picks().forEach((c) => { c.checked = ['sending', 'both'].includes(c.dataset.side); }); };
+    document.querySelectorAll('.annSide').forEach((sel) => { sel.onchange = async () => {
+      try {
+        await api(`/admin/ambassadors/${sel.dataset.id}`, { method: 'POST', body: { works_as: sel.value } });
+        const pick = document.querySelector(`.annPick[value="${sel.dataset.id}"]`);
+        if (pick) pick.dataset.side = sel.value;
+        toast('Saved');
+      } catch (err) { toast(err.message); }
+    }; });
     annSend.onclick = async () => {
       const ids = picks().filter((c) => c.checked).map((c) => Number(c.value));
       if (!ids.length) return toast('Tick at least one agency.');

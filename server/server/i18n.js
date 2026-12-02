@@ -16,6 +16,11 @@ export function pickLang(header) {
 }
 
 export const DICT = {
+  "Thanks for your interest in {app}!\n\nThe {live} app is out now: {store}\n\nWe'll email you the day the {soon} app is ready. You can also sign up and start matching on the website today. This link opens the sign-up page with your email filled in: {signup}\n\nTo leave the list, open this link: {link}": {
+    es: "¡Gracias por tu interés en {app}!\n\nLa app para {live} ya está disponible: {store}\n\nTe escribiremos el día que la app para {soon} esté lista. También puedes registrarte y empezar a hacer match en la web hoy mismo. Este enlace abre la página de registro con tu email ya escrito: {signup}\n\nPara salir de la lista, abre este enlace: {link}",
+    fr: "Merci de votre intérêt pour {app} !\n\nL'application {live} est disponible : {store}\n\nNous vous écrirons le jour où l'application {soon} sera prête. Vous pouvez aussi vous inscrire et commencer à matcher sur le site dès aujourd'hui. Ce lien ouvre la page d'inscription avec votre adresse e-mail déjà remplie : {signup}\n\nPour quitter la liste, ouvrez ce lien : {link}",
+    de: "Danke für dein Interesse an {app}!\n\nDie {live}-App ist jetzt da: {store}\n\nWir schreiben dir an dem Tag, an dem die {soon}-App fertig ist. Du kannst dich auch heute schon auf der Website anmelden und matchen. Dieser Link öffnet die Registrierung mit deiner E-Mail-Adresse schon eingetragen: {signup}\n\nUm die Liste zu verlassen, öffne diesen Link: {link}",
+    pt: "Obrigado pelo seu interesse no {app}!\n\nO app para {live} já está disponível: {store}\n\nVamos te avisar por e-mail no dia em que o app para {soon} estiver pronto. Você também pode se cadastrar e começar a dar match no site hoje mesmo. Este link abre a página de cadastro com seu e-mail já preenchido: {signup}\n\nPara sair da lista, abra este link: {link}" },
   'Your placement is confirmed. Next: read and sign the au pair agreement together.': {
     es: 'Tu estancia está confirmada. Siguiente paso: leed y firmad juntos el acuerdo de au pair.', fr: 'Votre placement est confirmé. Prochaine étape : lisez et signez ensemble le contrat au pair.',
     de: 'Eure Vermittlung ist bestätigt. Nächster Schritt: Lest und unterschreibt gemeinsam den Au-pair-Vertrag.', pt: 'Sua estadia está confirmada. Próximo passo: leiam e assinem juntos o acordo de au pair.' },

@@ -166,5 +166,6 @@
   "{name} is coming to {title}.": "{name} kommer till {title}.",
   "{title} was cancelled.": "{title} är inställd.",
   "Your placement is confirmed. Next: read and sign the au pair agreement together.": "Er vistelse är bekräftad. Nästa steg: läs och skriv under au pair-avtalet tillsammans.",
-  "Your au pair agreement is signed by both of you. Next: work through your checklist.": "Ni har båda skrivit under au pair-avtalet. Nästa steg: gå igenom din checklista."
+  "Your au pair agreement is signed by both of you. Next: work through your checklist.": "Ni har båda skrivit under au pair-avtalet. Nästa steg: gå igenom din checklista.",
+  "Thanks for your interest in {app}!\n\nThe {live} app is out now: {store}\n\nWe'll email you the day the {soon} app is ready. You can also sign up and start matching on the website today. This link opens the sign-up page with your email filled in: {signup}\n\nTo leave the list, open this link: {link}": "Tack för ditt intresse för {app}!\n\nAppen för {live} finns nu: {store}\n\nVi mejlar dig samma dag som appen för {soon} är klar. Du kan också registrera dig och börja matcha på webbplatsen redan i dag. Den här länken öppnar registreringen med din mejladress redan ifylld: {signup}\n\nFör att lämna listan, öppna den här länken: {link}"
 }
