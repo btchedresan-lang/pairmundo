@@ -8,7 +8,7 @@ import { scoreMatch, checkCompliance, ageOn } from './matching.js';
 import { LEGACY_CRITERIA, PROGRAMS, REVIEW_CRITERIA, familyDocuments, reviewScore, placementTaskList, visaRoute } from './programs.js';
 import { buildAgreement, buildHostLetter, cleanTerms, defaultTerms, REQUIRED_TERMS } from './agreement.js';
 import { DEMO_LOGINS, isDemoEmail } from './demo.js';
-import { createMailer, withMedia, agencyFamilyInviteEmail, agencyUpdateEmail, agencyUploadOfferEmail, agencyLeadEmail, agencyNetworkInviteEmail, ambassadorInviteEmail, codeEmail, launchEmail, accountInviteEmail, profileInviteEmail, referenceEmail, teamInviteEmail, waitlistEmail } from './mailer.js';
+import { createMailer, withMedia, welcomeEmail, agencyFamilyInviteEmail, agencyUpdateEmail, agencyUploadOfferEmail, agencyLeadEmail, agencyNetworkInviteEmail, ambassadorInviteEmail, codeEmail, launchEmail, accountInviteEmail, profileInviteEmail, referenceEmail, teamInviteEmail, waitlistEmail } from './mailer.js';
 import { mountPipeline } from './pipeline.js';
 import { mountHiring } from './hiring.js';
 import { mountNearby } from './nearby.js';
@@ -819,7 +819,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       source: i.source, ambassador: carriedReferral(i.email, role), verified: true });
     db.prepare("UPDATE account_invites SET claimed_at = datetime('now'), user_id = ? WHERE email = ?").run(user.id, i.email);
     db.prepare('UPDATE agency_family_invites SET user_id = ? WHERE email = ? AND user_id IS NULL').run(user.id, i.email);
-    claimInvite(user);
+    claimInvite(user); welcome(user);
     const s = createSession(db, user.id);
     setCookie(res, s.token);
     res.status(201);
@@ -861,7 +861,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       // Apple or Google confirmed the address, so there's no code to type.
       if (!user.email_verified && email && normEmail(user.email) === email) {
         db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(user.id);
-        checkProfileReward(user.id); claimInvite(user);
+        checkProfileReward(user.id); claimInvite(user); welcome(user);
         user = getUser(user.id);
       }
       return done(user);
@@ -876,7 +876,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     const created = createMember({ email, password: randomBytes(24).toString('base64url'), role, name, country: req.body?.country, city: req.body?.city,
       lang: pickLang(req.get('accept-language')), source: waited?.source ?? provider, ambassador, verified: true });
     db.prepare('UPDATE agency_family_invites SET user_id = ? WHERE email = ? AND user_id IS NULL').run(created.id, email);
-    claimInvite(created);
+    claimInvite(created); welcome(created);
     return done(created, 201);
   }));
 
@@ -885,7 +885,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     useCode(req.user.id, 'verify', req.body?.code);
     db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(req.user.id);
     checkProfileReward(req.user.id);
-    claimInvite(req.user);
+    claimInvite(req.user); welcome(req.user);
     return { ok: true };
   }));
 
@@ -912,7 +912,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       db.prepare('UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?').run(hashPassword(String(password)), user.id);
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
     });
-    claimInvite(user);
+    claimInvite(user); welcome(user);
     const s = createSession(db, user.id);
     setCookie(res, s.token);
     return { user: { ...publicUser(user, user), email: user.email, email_verified: true }, token: s.token };
@@ -1159,7 +1159,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     const waited = db.prepare('SELECT ref_code FROM waitlist WHERE email = ?').get(r.email);
     const user = createMember({ email: r.email, password, role: 'family', name, country, lang: pickLang(req.get('accept-language')),
       source: 'reference', ambassador: ambassadorByCode(waited?.ref_code), verified: true });
-    claimInvite(user);
+    claimInvite(user); welcome(user);
     const s = createSession(db, user.id);
     setCookie(res, s.token);
     res.status(201);
@@ -3693,6 +3693,24 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
       a.kind === 'agency' ? { image: 'agency-profile-guide.jpg', alt: 'PairMundo profile guide for agencies', placement: 'bottom', base: publicBase(), link: `${publicBase()}/media/PairMundo-profile-guide-for-agencies.pdf`, caption: 'Open the full guide (PDF)' }
         : { image: 'swipe-match-chat.jpg', alt: 'Swipe, match and chat in the PairMundo app', placement: 'bottom', base: publicBase() }) }))
       .catch((e) => console.error('Email failed:', e.message));
+  };
+  /**
+   * The onboarding email, sent once per account as soon as its email is confirmed: by the code, by a reset code, or
+   * straight away when Apple, Google, a reference link or a waitlist link proved it. Each kind of account gets its own
+   * next steps (welcomeEmail). Staff accounts (admins, partner managers) and Community Managers get their own welcome
+   * when they're added, and demo or test accounts get none.
+   */
+  const welcome = (user) => {
+    const u = getUser(user.id);
+    if (!u?.email_verified || u.welcomed_at || u.demo || u.test_account || !['aupair', 'family', 'agency', 'ambassador'].includes(u.role)) return;
+    if (!db.prepare("UPDATE users SET welcomed_at = datetime('now') WHERE id = ? AND welcomed_at IS NULL").run(u.id).changes) return;
+    const a = ['agency', 'ambassador'].includes(u.role)
+      ? db.prepare(`SELECT code, kind, contact_name FROM ambassadors WHERE ${PARTNER_OF} AND active = 1 ORDER BY user_id = ? DESC LIMIT 1`).get(u.id, u.id, u.id) : null;
+    const pending = u.role === 'agency' && !a ? partners.pendingLogin(u.id) : null;
+    const mail = welcomeEmail(u.lang || 'en', { role: u.role, kind: a?.kind, name: u.name, contact: a?.contact_name, code: a?.code ?? null,
+      agency: pending?.agency ?? null, status: pending ? 'joining' : null, base: publicBase() });
+    Promise.resolve(mailer({ to: u.email, ...mail, ...(['agency', 'ambassador'].includes(u.role) ? { replyTo: PARTNER_REPLY_TO() } : {}) }))
+      .catch((e) => console.error('Welcome email failed:', e.message));
   };
   /** Links an account to the code it was invited to, once its email is confirmed. */
   const claimInvite = (user) => {
