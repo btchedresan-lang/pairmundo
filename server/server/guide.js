@@ -466,7 +466,8 @@ export function mountGuide(api, { db, wrap, requireAuth, profileGaps, passView, 
     ];
   };
   const agencySteps = (u) => {
-    const amb = db.prepare("SELECT * FROM ambassadors WHERE user_id = ? AND kind = 'agency' AND active = 1 ORDER BY id LIMIT 1").get(u.id);
+    // The agency's own account, or another login it approved (see partners.js).
+    const amb = db.prepare("SELECT * FROM ambassadors WHERE (user_id = ? OR id IN (SELECT ambassador_id FROM partner_logins WHERE user_id = ? AND status = 'active')) AND kind = 'agency' AND active = 1 ORDER BY id LIMIT 1").get(u.id, u.id);
     const code = amb?.code ?? '\u0000';
     const joined = (role) => one("SELECT 1 FROM users WHERE upper(ref_code) = upper(?) AND role = ?", code, role);
     const apJoined = joined('aupair');

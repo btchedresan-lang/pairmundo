@@ -1136,6 +1136,62 @@ export function openDb(file = process.env.DB_FILE || 'data/aupair.db') {
   if (!db.prepare('PRAGMA table_info(meetups)').all().some((c) => c.name === 'checkin_code')) {
     db.exec('ALTER TABLE meetups ADD COLUMN checkin_code TEXT; ALTER TABLE meetups ADD COLUMN rating_asked_at TEXT');
   }
+  // Agencies and ambassadors sign themselves up: their code is made at sign-up from what they enter, with no admin
+  // step. The admin reviews new ones afterwards (reviewed_at), and can still edit or pause any of them.
+  if (!db.prepare('PRAGMA table_info(ambassadors)').all().some((c) => c.name === 'self_signup')) {
+    db.exec(`ALTER TABLE ambassadors ADD COLUMN self_signup INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE ambassadors ADD COLUMN reviewed_at TEXT;
+      ALTER TABLE ambassadors ADD COLUMN contact_name TEXT;
+      ALTER TABLE ambassadors ADD COLUMN phone TEXT;
+      ALTER TABLE ambassadors ADD COLUMN agreed_at TEXT;
+      ALTER TABLE ambassadors ADD COLUMN agreement TEXT;
+      ALTER TABLE ambassadors ADD COLUMN earns_rewards INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE ambassadors ADD COLUMN stripe_customer TEXT;
+      ALTER TABLE ambassadors ADD COLUMN plan_subscription TEXT;
+      ALTER TABLE ambassadors ADD COLUMN plan_status TEXT;
+      ALTER TABLE referral_rewards ADD COLUMN payout_id INTEGER`);
+    // Everyone added before this was added by the admin, and ambassadors among them signed the agreement on paper first.
+    db.exec(`UPDATE ambassadors SET reviewed_at = created_at;
+      UPDATE ambassadors SET agreed_at = created_at, agreement = 'Signed on paper before the click-through' WHERE kind = 'ambassador'`);
+  }
+  // Rewards paid automatically to an ambassador's Stripe account (see payouts.js), like flyer_payouts.
+  db.exec(`CREATE TABLE IF NOT EXISTS reward_payouts (
+    id INTEGER PRIMARY KEY,
+    ambassador_id INTEGER NOT NULL REFERENCES ambassadors(id) ON DELETE CASCADE,
+    amount_cents INTEGER NOT NULL,                  -- what was owed, in US cents
+    currency TEXT NOT NULL,                         -- what was sent (usd, or the local currency at the set rate)
+    amount_sent INTEGER NOT NULL,                   -- in the smallest unit of currency
+    status TEXT NOT NULL DEFAULT 'sending',         -- sending | paid | failed
+    transfer_id TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS reward_payouts_amb ON reward_payouts(ambassador_id, created_at);
+  -- More than one login for one agency, like a second email at the same agency. The agency's own account (ambassadors.user_id)
+  -- or the admin approves a request; an approved login sees and runs the agency page like the main one.
+  CREATE TABLE IF NOT EXISTS partner_logins (
+    id INTEGER PRIMARY KEY,
+    ambassador_id INTEGER NOT NULL REFERENCES ambassadors(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'pending',         -- pending | active | declined
+    why TEXT,                                       -- typed (they gave the code) | match (looked like the same agency) | admin
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    decided_at TEXT
+  );
+  -- The per-stay fee a Closed Loop agency pays after its pilot (AGENCY_PLAN.per_start), added to its next Stripe invoice.
+  CREATE TABLE IF NOT EXISTS agency_charges (
+    id INTEGER PRIMARY KEY,
+    ambassador_id INTEGER NOT NULL REFERENCES ambassadors(id) ON DELETE CASCADE,
+    placement_id INTEGER,
+    amount_cents INTEGER NOT NULL,
+    currency TEXT NOT NULL,
+    description TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',         -- pending (no billing yet) | billed | failed | waived
+    invoice_item TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (ambassador_id, placement_id)
+  );`);
   // Job applications for roles in several cities say which one.
   if (!db.prepare('PRAGMA table_info(job_applications)').all().some((c) => c.name === 'location')) db.exec('ALTER TABLE job_applications ADD COLUMN location TEXT');
   return db;

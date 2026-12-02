@@ -54,8 +54,18 @@ services:
         sync: false
       - key: STRIPE_WEBHOOK_SECRET
         sync: false
-      # Optional automatic payouts to flyer distributors (Stripe Connect): set to stripe. See DEPLOY.md.
+      # Optional automatic payouts to flyer distributors and ambassadors (Stripe Connect): set to stripe. See DEPLOY.md.
+      - key: PARTNER_PAYOUTS
+        sync: false
       - key: FLYER_PAYOUTS
+        sync: false
+      # Optional ambassador reward payouts in another currency than US dollars, at a set rate per dollar. See DEPLOY.md.
+      - key: REWARD_PAYOUT_CURRENCY
+        sync: false
+      - key: REWARD_USD_RATE
+        sync: false
+      # Optional card billing for agencies' Closed Loop plan (Stripe Billing): set to stripe. See DEPLOY.md.
+      - key: AGENCY_BILLING
         sync: false
       - key: REVENUECAT_SECRET_KEY
         sync: false

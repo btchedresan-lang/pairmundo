@@ -1,8 +1,9 @@
-// Automatic payouts to flyer distributors through Stripe Connect. Each distributor sets up a connected Express account
-// on a page hosted by Stripe (their bank details and ID stay with Stripe), and approved pay is sent to it as a
-// transfer from PairMundo's Stripe balance. Stripe then pays it out to their bank on its usual schedule.
-// Off unless STRIPE_SECRET_KEY is set and FLYER_PAYOUTS=stripe. Connect must be turned on in the Stripe dashboard,
-// and the balance needs money in FLYER_PAYOUT_CURRENCY (default sek) for transfers to go through.
+// Automatic payouts to flyer distributors and ambassadors through Stripe Connect. Each one sets up a connected Express
+// account on a page hosted by Stripe (their bank details and ID stay with Stripe), and what they're owed is sent to it
+// as a transfer from PairMundo's Stripe balance. Stripe then pays it out to their bank on its usual schedule.
+// Off unless STRIPE_SECRET_KEY is set and PARTNER_PAYOUTS=stripe (FLYER_PAYOUTS=stripe, its older name, works too).
+// Connect must be turned on in the Stripe dashboard, and the balance needs money in the currency sent: flyer pay in
+// FLYER_PAYOUT_CURRENCY (default sek), ambassador rewards in REWARD_PAYOUT_CURRENCY (default usd).
 
 const API = 'https://api.stripe.com/v1';
 
@@ -14,7 +15,7 @@ function form(obj, prefix = '', out = new URLSearchParams()) {
   return out;
 }
 
-export function createPayouts({ secretKey = process.env.STRIPE_SECRET_KEY, mode = process.env.FLYER_PAYOUTS, currency = process.env.FLYER_PAYOUT_CURRENCY || 'sek',
+export function createPayouts({ secretKey = process.env.STRIPE_SECRET_KEY, mode = process.env.PARTNER_PAYOUTS || process.env.FLYER_PAYOUTS, currency = process.env.FLYER_PAYOUT_CURRENCY || 'sek',
   platformCountry = process.env.STRIPE_PLATFORM_COUNTRY || 'SE', fetchImpl = fetch } = {}) {
   if (!secretKey || mode !== 'stripe') return null;
   const call = async (method, path, body, idempotencyKey) => {
@@ -30,14 +31,14 @@ export function createPayouts({ secretKey = process.env.STRIPE_SECRET_KEY, mode 
   return {
     currency,
     /** A new connected account for a distributor, able to receive transfers. Returns its id. */
-    async createAccount({ email, country, name, ambassadorId }) {
+    async createAccount({ email, country, name, ambassadorId, what = 'Flyer delivery' }) {
       const c = String(country || platformCountry).toUpperCase();
       const a = await call('POST', '/accounts', {
         type: 'express', country: c, email: email || undefined, business_type: 'individual',
         capabilities: { transfers: { requested: true } },
         // Someone in another country than PairMundo's Stripe account can only receive transfers under the recipient agreement.
         ...(c !== platformCountry.toUpperCase() ? { tos_acceptance: { service_agreement: 'recipient' } } : {}),
-        business_profile: { product_description: `Flyer delivery for PairMundo${name ? ` (${name})` : ''}` },
+        business_profile: { product_description: `${what} for PairMundo${name ? ` (${name})` : ''}` },
         metadata: { ambassador_id: String(ambassadorId) },
       });
       return a.id;
@@ -52,9 +53,10 @@ export function createPayouts({ secretKey = process.env.STRIPE_SECRET_KEY, mode 
       const a = await call('GET', `/accounts/${encodeURIComponent(accountId)}`);
       return a.capabilities?.transfers === 'active' && !!a.details_submitted;
     },
-    /** Sends amount (in öre/cents) to the account. The key makes a retry of the same payout send it only once. */
-    async transfer({ accountId, amount, key, description, metadata }) {
-      const t = await call('POST', '/transfers', { amount, currency, destination: accountId, description, metadata }, key);
+    /** Sends amount (in öre/cents) to the account, in the flyer currency unless another is given. The key makes a
+     *  retry of the same payout send it only once. */
+    async transfer({ accountId, amount, key, description, metadata, currency: cur = currency }) {
+      const t = await call('POST', '/transfers', { amount, currency: cur, destination: accountId, description, metadata }, key);
       return t.id;
     },
   };
