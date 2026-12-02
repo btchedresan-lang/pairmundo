@@ -3103,7 +3103,7 @@ const ADMIN_MENU = [
     ['messages', '📣', 'Message users', 'In-app messages, push and email to members, now or scheduled.']]],
   ['Members', [['users', '👥', 'Users & verification', 'Every member, their checks, test accounts and Family Pass days.'],
     ['reports', '🚩', 'Reports', 'Profiles, reviews and meetups members reported.', 'open_reports'],
-    ['contacts', '🚫', 'Contact details', 'Automatic: contact details blocked in profiles, photos and messages. Warnings, suspensions and deletions, with overrides.', 'contact_suspended'],
+    ['contacts', '🚫', 'Contact details', 'Automatic: contact details blocked in profiles, photos and messages. Warnings, suspensions and bans, with overrides.', 'contact_suspended'],
     ['certificates', '📄', 'Certificates', 'Childcare and first-aid certificates to check.', 'pending_certificates']]],
   ['Agencies & partners', [['ambassadors', '🤝', 'Agencies & ambassadors', 'Agency codes, ambassadors, payouts and agency emails.'],
     ['pipeline', '📈', 'Partnerships pipeline', null, null, '#/pipeline'],
@@ -3234,16 +3234,16 @@ views.admin = async ([tab = 'overview', id], qs) => {
     const src = { text: 'profile', photo: 'photo', chat: 'message' };
     render(`${head}
       <div class="card"><p style="margin-top:0">This runs by itself. Profiles, photos and messages with phone numbers, emails, links or social handles are refused when people try to save or send them, and every hour the scan cleans what is already there.
-        A first offence gets a warning from Badji (in the app and by email). One after a warning suspends the account, and it is deleted ${a.delete_days} days later unless you restore it here.
+        A first offence gets a warning from Badji (in the app and by email). The 2nd suspends the account for 2 weeks, the 3rd and 4th for 4 weeks each, and the 5th bans it for good. Suspensions end by themselves; you can lift one early here.
         Messages between people who confirmed a placement together are allowed.</p>
         <p class="small muted" style="margin:0">Photo check: ${a.photo_check ? '<span class="chip">on</span>' : '<span class="chip warn">off: set ANTHROPIC_API_KEY on the server</span>'}
         · Last scan: ${ls.at ? `${iso(ls.at)}, ${ls.cleaned} cleaned, ${ls.warned} warned, ${ls.suspended} suspended` : 'not yet (runs a minute after start-up, then hourly)'}
         ${ps.finished_at ? ` · Photos checked last run: ${ps.done}${ps.failed ? ` (${ps.failed} failed)` : ''}` : ''}${ps.running ? ` · Checking photos: ${ps.done} of ${ps.total}` : ''}
         ${ps.error ? ` <span class="chip warn">${esc(ps.error)}</span>` : ''} <button class="btn ghost sm" id="ctScan">Scan now</button></p></div>
-      <h2 class="section-title">Suspended, waiting for deletion (${d.suspended.length})</h2>
+      <h2 class="section-title">Suspended and banned (${d.suspended.length})</h2>
       <div class="card">${d.suspended.map((s) => `<div style="border-top:1px solid var(--line);padding:10px 0"><div class="spread"><div><a href="#/u/${s.user.id}"><strong>${esc(s.user.name)}</strong></a>
-          <span class="muted small">${role(s.user.role)} · ${esc(s.user.email)}</span><div class="small">Suspended ${fmtTime(s.suspended_at)} · deleted on <strong>${new Date(s.delete_on).toLocaleDateString(LANG, { day: 'numeric', month: 'short' })}</strong></div></div>
-          <div class="row"><button class="btn sm" data-ctrestore="${s.user.id}">Restore</button><button class="btn danger sm" data-ctdel="${s.user.id}" data-name="${esc(s.user.name)}">Delete now</button></div></div>
+          <span class="muted small">${role(s.user.role)} · ${esc(s.user.email)}</span><div class="small">Offence ${s.level} · ${s.banned ? `<strong>banned</strong> ${fmtTime(s.suspended_at)}` : `suspended ${fmtTime(s.suspended_at)} until <strong>${fmtTime(s.until)}</strong>`}</div></div>
+          <div class="row"><button class="btn sm" data-ctrestore="${s.user.id}">${s.banned ? 'Lift ban' : 'Lift now'}</button><button class="btn danger sm" data-ctdel="${s.user.id}" data-name="${esc(s.user.name)}">Delete account</button></div></div>
           <ul class="small">${s.attempts.map((x) => `<li>${fmtTime(x.created_at)} (${src[x.source] || esc(x.source)}): ${esc(x.detail)}</li>`).join('')}</ul></div>`).join('') || '<div class="empty">Nobody suspended.</div>'}</div>
       <div class="cols-2"><div><h2 class="section-title">Warnings (${d.warned.length})</h2>
       <div class="card">${d.warned.map((w) => `<div class="small" style="border-top:1px solid var(--line);padding:8px 0"><a href="#/u/${w.id}">${esc(w.name)}</a> · ${role(w.role)} · ${fmtTime(w.created_at)} · ${w.detail.how === 'removed' ? 'removed by the scan' : `blocked ${src[w.source] || ''}`} · email ${esc(w.email_status || '—')}
@@ -3255,9 +3255,9 @@ views.admin = async ([tab = 'overview', id], qs) => {
     document.getElementById('ctScan').onclick = async () => { toast('Scanning…'); try { const r = await api('/admin/contacts/scan', { method: 'POST' }); toast(`Done: ${r.cleaned} cleaned, ${r.warned} warned, ${r.suspended} suspended.`); views.admin(['contacts']); } catch (e) { toast(e.message); } };
     document.getElementById('ctResume')?.addEventListener('click', async () => { await api('/admin/contacts/emails/resume', { method: 'POST' }); toast('Sending'); });
     document.querySelectorAll('[data-ctrestore]').forEach((b) => { b.onclick = async () => {
-      await api(`/admin/contacts/${b.dataset.ctrestore}/restore`, { method: 'POST' }); toast('Restored'); views.admin(['contacts']); }; });
+      await api(`/admin/contacts/${b.dataset.ctrestore}/restore`, { method: 'POST' }); toast('Lifted'); views.admin(['contacts']); }; });
     document.querySelectorAll('[data-ctdel]').forEach((b) => { b.onclick = async () => {
-      if (!confirm(`Delete ${b.dataset.name}'s account now? Their profile, photos, matches, chats and placements are removed and they get an email saying why. This can't be undone.`)) return;
+      if (!confirm(`Delete ${b.dataset.name}'s account now? Their profile, photos, matches, chats and placements are removed and they are not emailed. This can't be undone.`)) return;
       try { await api(`/admin/contacts/${b.dataset.ctdel}/delete`, { method: 'POST', body: { confirm: true } }); toast('Account deleted'); views.admin(['contacts']); } catch (e) { toast(e.message); } }; });
     return;
   }

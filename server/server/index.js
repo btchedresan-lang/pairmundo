@@ -45,11 +45,10 @@ setInterval(() => {
 setInterval(() => {
   try { app.sendUnreadMessageAlerts(); } catch (e) { console.error('Unread message emails failed:', e.message); }
 }, 10 * 60 * 1000).unref();
-// Contact details in profiles and photos: removed with a warning, and accounts suspended for them deleted after the
-// grace period. A minute after start-up, then every hour (app.js, "contact details").
+// Contact details in profiles and photos: removed with a warning; suspensions for them end when their time is up. A minute after start-up, then every hour (app.js, "contact details").
 const contacts = () => {
   app.runContactScan().catch((e) => console.error('Contact scan failed:', e.message));
-  app.runContactDeletions().catch((e) => console.error('Contact deletions failed:', e.message));
+  try { app.runContactLifts(); } catch (e) { console.error('Contact suspensions failed:', e.message); }
 };
 setTimeout(contacts, 60 * 1000).unref();
 setInterval(contacts, 60 * 60 * 1000).unref();

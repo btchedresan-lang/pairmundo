@@ -61,7 +61,7 @@ const jpeg = `data:image/jpeg;base64,${Buffer.from('ffd8ffe000104a46494600', 'he
 const waitFor = async (f) => { for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); };
 const ago = (min) => new Date(Date.now() - min * 60000).toISOString().replace('T', ' ').slice(0, 19);
 
-test('contact details are enforced automatically: scan cleans and warns, saves and messages are refused, a repeat suspends, deletion follows', async () => {
+test('contact details are enforced automatically: scan cleans and warns, saves and messages are refused, repeats climb from suspensions to a ban', async () => {
   user('admin@test.io', 'admin', 'Admin');
   const maria = user('maria@test.io', 'aupair', 'Maria Lopez');
   const anna = user('anna@test.io', 'family', 'Anna Svensson');
@@ -89,7 +89,7 @@ test('contact details are enforced automatically: scan cleans and warns, saves a
   const mt = await login('maria@test.io');
   const news = (await call(mt, 'GET', '/news')).body.news;
   assert.match(news.text, /We found contact details in your PairMundo profile and removed them/);
-  assert.match(news.text, /next time, your account will be suspended and then deleted/);
+  assert.match(news.text, /next time, your account will be suspended for 2 weeks, then for 4 weeks, and after that it will be banned for good/);
   assert.match(news.text, /Badji\nPairMundo$/);
   await waitFor(() => outbox.length >= 2);
   const mail = outbox.find((m) => m.to === 'anna@test.io');
@@ -115,42 +115,56 @@ test('contact details are enforced automatically: scan cleans and warns, saves a
   db.prepare('UPDATE users SET email_verified = 1 WHERE id IN (?, ?)').run(maria, anna);
   const at = await login('anna@test.io');
   const conv = (await call(at, 'POST', '/conversations', { user_id: maria })).body.id;
-  // Anna's warning is over 15 minutes old, so a message with contact details now suspends her.
-  db.prepare("UPDATE contact_strikes SET created_at = ? WHERE user_id = ? AND kind = 'warning'").run(ago(60), anna);
   db.prepare("INSERT INTO passes (user_id, source, starts_at, ends_at) VALUES (?, 'admin', datetime('now'), datetime('now', '+30 days'))").run(anna);
-  r = await call(at, 'POST', `/conversations/${conv}/messages`, { body: 'Text me at anna.s@gmail.com' });
-  assert.equal(r.status, 403);
-  assert.match(r.body.error, /suspended/);
+  const row = () => db.prepare('SELECT suspended, contact_level, contact_suspended_until FROM users WHERE id = ?').get(anna);
+  const daysLeft = () => Math.round((Date.parse(`${row().contact_suspended_until.replace(' ', 'T')}Z`) - Date.now()) / 86400000);
+  // Each offence after the cool-off climbs the ladder: 2 weeks, 4 weeks, 4 weeks, then a ban.
+  const offend = async () => {
+    db.prepare('UPDATE users SET contact_level_at = ? WHERE id = ?').run(ago(60), anna);
+    const tok = await login('anna@test.io');
+    const res = await call(tok, 'POST', `/conversations/${conv}/messages`, { body: 'Text me at anna.s@gmail.com' });
+    assert.equal(res.status, 403);
+    assert.match(res.body.error, /suspended/);
+    assert.equal((await call(tok, 'GET', '/me')).status, 401, 'signed out');
+  };
+  const endSuspension = () => db.prepare('UPDATE users SET contact_suspended_until = ? WHERE id = ?').run(ago(1), anna);
+  await offend();
+  assert.deepEqual([row().suspended, row().contact_level, daysLeft()], [1, 2, 14]);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM messages').get().n, 0);
-  const annaRow = db.prepare('SELECT suspended, contact_suspended_at FROM users WHERE id = ?').get(anna);
-  assert.equal(annaRow.suspended, 1);
-  assert.ok(annaRow.contact_suspended_at);
-  assert.equal((await call(at, 'GET', '/me')).status, 401, 'signed out');
+  assert.equal((await call(null, 'POST', '/auth/login', { email: 'anna@test.io', password: 'password123' })).status, 403, "can't sign in while suspended");
   await waitFor(() => outbox.some((m) => m.to === 'anna@test.io' && /suspended/.test(m.subject)));
+  assert.match(outbox.find((m) => m.to === 'anna@test.io' && /suspended/.test(m.subject)).text, /offence number 2.*Next time it will be a 4-week suspension/s);
   assert.ok(db.prepare("SELECT 1 FROM notifications WHERE kind = 'moderation' AND link = '#/admin/contacts'").get());
+  // The suspension ends by itself: at sign-in, or by the hourly job.
+  endSuspension();
+  assert.equal((await call(null, 'POST', '/auth/login', { email: 'anna@test.io', password: 'password123' })).status, 200);
+  assert.deepEqual([row().suspended, row().contact_level], [0, 2]);
   // Maria's message to Anna with a phone number is fine after a confirmed placement.
-  db.prepare("UPDATE users SET suspended = 0 WHERE id = ?").run(anna);
   db.prepare("INSERT INTO placements (aupair_id, family_id, country, start_date, end_date, weekly_hours, pocket_money, status, created_by) VALUES (?, ?, 'SE', '2027-01-01', '2027-12-31', 25, 4000, 'confirmed', ?)").run(maria, anna, anna);
   assert.equal((await call(mt, 'POST', `/conversations/${conv}/messages`, { body: 'My number for the airport: +34 612 345 678' })).status, 201);
-  db.prepare("UPDATE users SET suspended = 1 WHERE id = ?").run(anna);
+  db.prepare('DELETE FROM placements').run();
+  await offend();
+  assert.deepEqual([row().contact_level, daysLeft()], [3, 28]);
+  endSuspension();
+  assert.equal(app.runContactLifts(), 1);
+  assert.equal(row().suspended, 0);
+  await offend();
+  assert.deepEqual([row().contact_level, daysLeft()], [4, 28]);
+  endSuspension(); app.runContactLifts();
+  await offend();
+  assert.deepEqual([row().suspended, row().contact_level, row().contact_suspended_until], [1, 5, null], 'banned');
+  assert.equal(app.runContactLifts(), 0, 'a ban never ends by itself');
+  await waitFor(() => outbox.some((m) => m.to === 'anna@test.io' && /banned/.test(m.subject)));
 
   // The admin's log, and overrides.
   const admin = await login('admin@test.io');
   assert.equal((await call(mt, 'GET', '/admin/contacts')).status, 403);
   r = await call(admin, 'GET', '/admin/contacts');
-  assert.deepEqual(r.body.suspended.map((s) => s.user.id), [anna]);
+  assert.deepEqual(r.body.suspended.map((s) => [s.user.id, s.level, s.banned]), [[anna, 5, true]]);
   assert.equal(r.body.warned.length, 3);
   assert.equal((await call(admin, 'GET', '/admin/stats')).body.contact_suspended, 1);
   assert.equal((await call(admin, 'POST', `/admin/contacts/${anna}/restore`)).status, 200);
-  assert.deepEqual(Object.values(db.prepare('SELECT suspended, contact_suspended_at FROM users WHERE id = ?').get(anna)), [0, null]);
-
-  // Deletion after the grace period, by the hourly job; not before.
-  db.prepare("UPDATE users SET suspended = 1, contact_suspended_at = ? WHERE id = ?").run(ago(60), anna);
-  assert.equal(await app.runContactDeletions(), 0);
-  db.prepare("UPDATE users SET contact_suspended_at = ? WHERE id = ?").run(ago(8 * 24 * 60), anna);
-  assert.equal(await app.runContactDeletions(), 1);
-  assert.equal(db.prepare('SELECT 1 FROM users WHERE id = ?').get(anna), undefined);
-  assert.ok(outbox.some((m) => m.to === 'anna@test.io' && /has been deleted/.test(m.subject)));
+  assert.deepEqual([row().suspended, row().contact_level], [0, 5]);
 
   // Photo uploads and sign-up are refused too.
   photoVerdict = { verdict: 'allow', category: 'none', note: '', contact_details: true, contact_text: '@mari_92' };
