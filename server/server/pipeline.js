@@ -2,10 +2,16 @@
 // with the next step for each, the commission partner managers earn, and their monthly pay. The admin and partner
 // managers (staff with a partner_manager login) work it; managers see only this and their own pay.
 import { randomBytes } from 'node:crypto';
+import QRCode from 'qrcode';
 import { withMedia } from './mailer.js';
 
 export const LEAD_STAGES = ['target', 'contacted', 'replied', 'meeting', 'agreement', 'signed', 'active', 'declined'];
-export const LEAD_KINDS = ['host', 'sending', 'sponsor', 'other'];
+// Agencies, and the organisations that pass PairMundo on to their families: employers, relocation firms and schools.
+export const LEAD_KINDS = ['host', 'sending', 'sponsor', 'employer', 'relocation', 'school', 'other'];
+/** Free Family Pass days a partner code gives the families who join with it, unless the admin sets another number. */
+export const PARTNER_GIFT_DAYS = 30;
+/** Family Pass prices are in euros and team pay in US dollars: the pass share converts at this rate (EUR_USD to change). */
+const eurToUsd = () => { const r = Number(process.env.EUR_USD); return r > 0.5 && r < 2 ? r : 1.08; };
 const ACTIVITY_KINDS = ['note', 'email', 'reply', 'call', 'meeting'];
 /** When a signed partner counts as activated: a sending agency once this many of its au pairs joined with its code; any
  *  other partner once a placement or referral of theirs starts. Commission counts if that happens within window_days. */
@@ -96,12 +102,90 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
     if (/send|recruit|outgoing/.test(s)) return 'sending';
     if (/sponsor|j-?1/.test(s)) return 'sponsor';
     if (/host|incoming|placement/.test(s)) return 'host';
+    if (/employer|company|corporate|hr\b/.test(s)) return 'employer';
+    if (/relocation|expat|mobility/.test(s)) return 'relocation';
+    if (/school|university|college/.test(s)) return 'school';
     return s ? 'other' : 'host';
   };
 
   const log = (leadId, userId, kind, body) => db.prepare('INSERT INTO partner_activity (lead_id, user_id, kind, body) VALUES (?,?,?,?)').run(leadId, userId, kind, body);
   const getLead = (id) => db.prepare('SELECT * FROM partner_leads WHERE id = ?').get(Number(id));
   const teamRow = (userId) => db.prepare('SELECT * FROM partner_team WHERE user_id = ?').get(userId);
+
+  // ---------- family growth ----------
+  // Families count for a team member when they joined with the member's own code, or with a partner code linked to one
+  // of their leads. Pay comes from what really happened: each paid Family Pass, each placement that starts.
+  const codeLink = (code) => `${publicBase()}/?ref=${encodeURIComponent(code)}`;
+  const PAID = "source NOT IN ('trial', 'early', 'gift', 'admin', 'rematch')";
+  /** Families who joined with any of these codes, and how many of them paid for a pass. */
+  const familiesOf = (codes) => {
+    if (!codes.length) return { joined: 0, paying: 0 };
+    const q = codes.map(() => '?').join(',');
+    const real = "role = 'family' AND demo = 0 AND test_account = 0";
+    return { joined: db.prepare(`SELECT COUNT(*) n FROM users WHERE ref_code IN (${q}) AND ${real}`).get(...codes).n,
+      paying: db.prepare(`SELECT COUNT(*) n FROM users u WHERE ref_code IN (${q}) AND ${real} AND EXISTS (SELECT 1 FROM passes p WHERE p.user_id = u.id AND p.${PAID})`).get(...codes).n };
+  };
+  /** The team member a family counts for, with their lead when it came through a partner, or null. */
+  const growthOwner = (userId) => {
+    const u = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+    if (!u?.ref_code || u.role !== 'family' || u.demo || u.test_account) return null;
+    const code = db.prepare('SELECT * FROM ambassadors WHERE code = ?').get(u.ref_code);
+    if (!code) return null;
+    const lead = db.prepare("SELECT * FROM partner_leads WHERE ambassador_id = ? AND owner_id IS NOT NULL ORDER BY id LIMIT 1").get(code.id);
+    const ownerId = lead?.owner_id ?? code.user_id;
+    const t = ownerId ? db.prepare('SELECT * FROM partner_team WHERE user_id = ? AND active = 1').get(ownerId) : null;
+    return t ? { t, lead, code, family: u } : null;
+  };
+  const addLine = (userId, leadId, kind, amount, note, ref, memberId) => db.prepare(
+    'INSERT OR IGNORE INTO partner_commissions (user_id, lead_id, kind, amount_cents, note, ref, member_id) VALUES (?,?,?,?,?,?,?)')
+    .run(userId, leadId, kind, amount, note, ref, memberId).changes;
+  /** A family bought a pass (amount in euro cents): the share for whoever brought them, in the family's first months. */
+  const creditPass = (userId, passId, eurCents, label) => {
+    const g = growthOwner(userId);
+    if (!g || !(g.t.pass_pct > 0) || !(eurCents > 0)) return;
+    if (daysSince(g.family.created_at) > g.t.share_months * 30.44) return;
+    const who = g.family.name ? g.family.name.split(/\s+/)[0] : 'A family';
+    const amount = Math.round((eurCents * g.t.pass_pct / 100) * eurToUsd());
+    if (!addLine(g.t.user_id, g.lead?.id ?? null, 'revenue', amount, `${g.t.pass_pct}% of a Family Pass (${label}): ${who}${g.lead ? `, via ${g.lead.name}` : ''}`, `pass:${passId}`, userId)) return;
+    // The monthly bonus: once this month's new paying families reach the target.
+    if (!(g.t.bonus_families > 0 && g.t.bonus_cents > 0)) return;
+    const month = day().slice(0, 7);
+    const n = newPayingFamilies(g.t.user_id, month);
+    if (n >= g.t.bonus_families) addLine(g.t.user_id, null, 'bonus', g.t.bonus_cents, `Monthly bonus: ${n} new paying families in ${month}`, `families:${month}`, null);
+  };
+  /** Families whose first credited pass was in this month. */
+  const newPayingFamilies = (userId, month) => db.prepare(`SELECT COUNT(*) n FROM (SELECT member_id, MIN(created_at) first FROM partner_commissions
+    WHERE user_id = ? AND ref LIKE 'pass:%' AND member_id IS NOT NULL GROUP BY member_id) WHERE strftime('%Y-%m', first) = ?`).get(userId, month).n;
+  /** A placement started: the amount for whoever brought the family. */
+  const creditStart = (placement) => {
+    const g = growthOwner(placement.family_id);
+    if (!g || !(g.t.start_cents > 0)) return;
+    const who = g.family.name ? g.family.name.split(/\s+/)[0] : 'A family';
+    addLine(g.t.user_id, g.lead?.id ?? null, 'bonus', g.t.start_cents, `Placement started: ${who}${g.lead ? `, via ${g.lead.name}` : ''}`, `start:${placement.id}`, placement.family_id);
+  };
+  /** A team member's families this month and overall, by partner code. */
+  const growthView = (userId, month) => {
+    const t = db.prepare('SELECT * FROM partner_team WHERE user_id = ?').get(userId);
+    const own = db.prepare('SELECT id, code, name, gift_days FROM ambassadors WHERE user_id = ?').all(userId);
+    const partnerCodes = db.prepare(`SELECT a.id, a.code, a.name, a.gift_days, l.id lead_id, l.name lead_name, l.stage FROM partner_leads l JOIN ambassadors a ON a.id = l.ambassador_id
+      WHERE l.owner_id = ? ORDER BY l.name`).all(userId);
+    const lineSum = (where, ...args) => db.prepare(`SELECT COALESCE(SUM(amount_cents), 0) n FROM partner_commissions WHERE user_id = ? AND ${where}`).get(userId, ...args).n;
+    const row = (c, label) => {
+      const f = familiesOf([c.code]);
+      const leadWhere = c.lead_id ? 'lead_id = ?' : 'lead_id IS NULL';
+      const leadArg = c.lead_id ? [c.lead_id] : [];
+      return { code: c.code, name: label, lead_id: c.lead_id ?? null, stage: c.stage ?? null, gift_days: c.gift_days, link: codeLink(c.code),
+        families_joined: f.joined, families_paying: f.paying,
+        starts: db.prepare(`SELECT COUNT(*) n FROM placements p JOIN users u ON u.id = p.family_id WHERE u.ref_code = ? AND p.status IN ('active', 'completed')`).get(c.code).n,
+        earned_cents: lineSum(`(ref LIKE 'pass:%' OR ref LIKE 'start:%') AND ${leadWhere}`, ...leadArg),
+        earned_month_cents: lineSum(`(ref LIKE 'pass:%' OR ref LIKE 'start:%') AND ${leadWhere} AND strftime('%Y-%m', created_at) = ?`, ...leadArg, month) };
+    };
+    return { month, rates: t ? { pass_pct: t.pass_pct, share_months: t.share_months, start_cents: t.start_cents, bonus_families: t.bonus_families, bonus_cents: t.bonus_cents } : null,
+      new_paying_families: newPayingFamilies(userId, month),
+      starts: db.prepare("SELECT COUNT(*) n FROM partner_commissions WHERE user_id = ? AND ref LIKE 'start:%' AND strftime('%Y-%m', created_at) = ?").get(userId, month).n,
+      earned_cents: lineSum("(ref LIKE 'pass:%' OR ref LIKE 'start:%' OR ref LIKE 'families:%') AND strftime('%Y-%m', created_at) = ?", month),
+      codes: [...own.map((c) => row(c, 'Your own code')), ...partnerCodes.map((c) => row(c, c.lead_name))] };
+  };
 
   /** How far a linked partner is toward activation, from what really happened in the app. */
   const progressOf = (l) => {
@@ -110,10 +194,14 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
     const placements = code ? db.prepare(`SELECT COUNT(*) n FROM placements p WHERE p.status IN ('active', 'completed')
       AND EXISTS (SELECT 1 FROM users u WHERE u.id IN (p.aupair_id, p.family_id) AND u.ref_code = ?)`).get(code.code).n : 0;
     const referrals = l.offer_id ? db.prepare("SELECT COUNT(*) n FROM agency_referrals WHERE offer_id = ? AND status = 'started'").get(l.offer_id).n : 0;
-    const active = l.kind === 'sending' ? aupairs >= ACTIVATION.sending_aupairs : placements + referrals > 0;
-    return { code: code?.code ?? null, aupairs, placements, referrals, active,
+    const family = ['employer', 'relocation', 'school'].includes(l.kind);
+    const families = code ? familiesOf([code.code]) : { joined: 0, paying: 0 };
+    const active = l.kind === 'sending' ? aupairs >= ACTIVATION.sending_aupairs : family ? families.paying > 0 : placements + referrals > 0;
+    return { code: code?.code ?? null, gift_days: code?.gift_days ?? null, link: code ? codeLink(code.code) : null, aupairs, placements, referrals, active,
+      families_joined: families.joined, families_paying: families.paying,
       why: l.kind === 'sending' ? `${aupairs} of ${ACTIVATION.sending_aupairs} au pairs joined with code ${code?.code}`
-        : `${placements + referrals} referred au pair${placements + referrals === 1 ? '' : 's'} started` };
+        : family ? `a family who joined with code ${code?.code} bought a Family Pass`
+          : `${placements + referrals} referred au pair${placements + referrals === 1 ? '' : 's'} started` };
   };
 
   /** Records a signed or activated commission for the lead's owner, once, at their rate today. Leads the admin found
@@ -145,7 +233,8 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
 
   /** The suggested next step for a lead, and whether it is due, from its stage and how long it has waited. */
   const suggest = (l) => {
-    const type = { host: 'host agency', sending: 'sending agency', sponsor: 'sponsor', other: 'partner' }[l.kind];
+    const type = { host: 'host agency', sending: 'sending agency', sponsor: 'sponsor', employer: 'employer', relocation: 'relocation firm', school: 'school', other: 'partner' }[l.kind];
+    const family = ['employer', 'relocation', 'school'].includes(l.kind);
     const s = {
       target: ['Send the first email, using the template for this language and agency type.', true],
       contacted: [`Send the follow-up if they haven't replied (${WAIT.contacted} days after the first email).`, daysSince(l.contacted_at) >= WAIT.contacted],
@@ -157,8 +246,10 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
       agreement: ['Chase the signature, and offer to walk through the agreement on a call.', daysSince(l.updated_at) >= WAIT.agreement],
       signed: [l.kind === 'sending'
         ? `Onboard: share their code link and help their au pairs create profiles (${ACTIVATION.sending_aupairs} activate them).`
-        : 'Onboard: set up their referral offer and check in until the first referred au pair starts.', daysSince(l.signed_at) >= WAIT.signed],
-      active: ['Monthly check-in: how is it going, what is in the way, any au pairs or families to help with? Ask for introductions to other agencies.',
+        : family ? 'Onboard: make their code, send them the QR code and the one-pager for their families, and check in until the first family joins.'
+          : 'Onboard: set up their referral offer and check in until the first referred au pair starts.', daysSince(l.signed_at) >= WAIT.signed],
+      active: [family ? 'Monthly check-in: how many of their families joined and bought a pass, and what would help more of them? Ask for introductions to similar organisations.'
+        : 'Monthly check-in: how is it going, what is in the way, any au pairs or families to help with? Ask for introductions to other agencies.',
         daysSince([l.activated_at, lastTouch(l)].filter(Boolean).sort().at(-1)) >= WAIT.active],
       declined: [l.objection ? `Find a way around "${l.objection}": a new angle, tailored terms or a smaller first step.` : 'Note why they said no, then try a smaller first step.', daysSince(l.declined_at) >= WAIT.declined],
     }[l.stage];
@@ -226,7 +317,7 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
       .sort((a, b) => LEAD_STAGES.indexOf(b.stage) - LEAD_STAGES.indexOf(a.stage)).slice(0, 200);
     return { stages: LEAD_STAGES, kinds: LEAD_KINDS, counts, leads, due, activation: ACTIVATION,
       team: db.prepare("SELECT id, name, role FROM users WHERE role = 'admin' OR id IN (SELECT user_id FROM partner_team WHERE active = 1) ORDER BY role, name").all(),
-      codes: db.prepare("SELECT id, code, name FROM ambassadors WHERE kind = 'agency' ORDER BY name").all(),
+      codes: db.prepare("SELECT id, code, name FROM ambassadors WHERE kind = 'agency' OR id IN (SELECT ambassador_id FROM partner_leads) ORDER BY name").all(),
       offers: db.prepare('SELECT id, name FROM partner_offers ORDER BY name').all() };
   }));
 
@@ -251,6 +342,41 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
       activity: db.prepare('SELECT a.*, u.name user_name FROM partner_activity a LEFT JOIN users u ON u.id = a.user_id WHERE lead_id = ? ORDER BY a.created_at DESC, a.id DESC LIMIT 300').all(l.id),
       commissions: db.prepare(`SELECT c.*, u.name user_name FROM partner_commissions c JOIN users u ON u.id = c.user_id WHERE lead_id = ?${isAdmin(req.user) ? '' : ' AND c.user_id = ?'} ORDER BY c.id`)
         .all(l.id, ...(isAdmin(req.user) ? [] : [req.user.id])) };
+  }));
+
+  // A partner's own code: families who join with it get free pass days, and count for the lead's owner.
+  const canWork = (l, user) => isAdmin(user) || l.owner_id === user.id;
+  api.post('/pipeline/leads/:id/code', staff, wrap((req, res) => {
+    const l = getLead(req.params.id);
+    if (!l) throw notFound();
+    if (!canWork(l, req.user)) throw new HttpError(403, 'Only the owner of this partner or the admin can make its code.');
+    if (l.ambassador_id) throw new HttpError(409, 'This partner already has a code.');
+    const base = l.name.normalize('NFD').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 10) || 'PARTNER';
+    let code = base.length >= 3 ? base : `${base}PM`;
+    for (let i = 2; db.prepare('SELECT 1 FROM ambassadors WHERE code = ?').get(code); i++) code = `${base}${i}`;
+    const days = Number.isInteger(Number(req.body?.gift_days)) && Number(req.body.gift_days) >= 0 && Number(req.body.gift_days) <= 180 ? Number(req.body.gift_days) : PARTNER_GIFT_DAYS;
+    // A partner code earns nothing itself (no agreement): it gives families free days and counts them for the team.
+    const id = db.prepare("INSERT INTO ambassadors (code, name, country, contact, notes, gift_days, kind) VALUES (?,?,?,?,?,?, 'ambassador')")
+      .run(code, l.name, l.country, l.email, `Partner code for ${l.name}, made in Partnerships`, days).lastInsertRowid;
+    db.prepare("UPDATE partner_leads SET ambassador_id = ?, updated_at = datetime('now') WHERE id = ?").run(id, l.id);
+    log(l.id, req.user.id, 'note', `Made their code ${code} (${days} free Family Pass days for their families).`);
+    res.status(201);
+    return { code, link: codeLink(code), gift_days: days, qr: `/api/pipeline/leads/${l.id}/qr.svg` };
+  }));
+  api.get('/pipeline/leads/:id/qr.svg', staff, wrap(async (req, res) => {
+    const l = getLead(req.params.id);
+    const code = l?.ambassador_id ? db.prepare('SELECT code FROM ambassadors WHERE id = ?').get(l.ambassador_id) : null;
+    if (!code) throw notFound();
+    const svg = await QRCode.toString(codeLink(code.code), { type: 'svg', margin: 2, errorCorrectionLevel: 'M' });
+    res.type('image/svg+xml').set('Content-Disposition', `inline; filename="PairMundo-${code.code}.svg"`).send(svg);
+  }));
+  // Families brought in: by code, with what they earned. A manager sees their own; the admin picks whose.
+  api.get('/pipeline/families', staff, wrap((req) => {
+    const month = isMonth(req.query.month) ? req.query.month : day().slice(0, 7);
+    const userId = isAdmin(req.user) ? Number(req.query.user) || null : req.user.id;
+    const team = isAdmin(req.user) ? db.prepare('SELECT t.user_id, u.name FROM partner_team t JOIN users u ON u.id = t.user_id WHERE t.active = 1 ORDER BY u.name').all() : null;
+    const who = userId ?? team?.[0]?.user_id ?? null;
+    return { month, user_id: who, team, ...(who ? growthView(who, month) : { codes: [] }) };
   }));
 
   api.put('/pipeline/leads/:id', staff, wrap((req) => {
@@ -489,7 +615,22 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
     } catch (e) { throw bad(e.message); }
     const pct = 'revshare_pct' in b && b.revshare_pct !== '' ? Number(b.revshare_pct) : t.revshare_pct ?? 7;
     if (!Number.isFinite(pct) || pct < 0 || pct > 100) throw bad('Revenue share is a percentage from 0 to 100.');
-    return { ...out, revshare_pct: pct };
+    // Family growth: a share of each Family Pass, an amount per placement started, and a monthly bonus at a number of new paying families.
+    const num = (k, fallback, label, max) => {
+      const v = k in b && b[k] !== '' ? Number(b[k]) : fallback;
+      if (!Number.isFinite(v) || v < 0 || v > max) throw bad(`${label} must be a number from 0 to ${max}.`);
+      return v;
+    };
+    const passPct = num('pass_pct', t.pass_pct ?? 0, 'Family Pass share', 100);
+    const shareMonths = Math.round(num('share_months', t.share_months ?? 12, 'Months of pass share', 60));
+    const bonusFamilies = Math.round(num('bonus_families', t.bonus_families ?? 0, 'Families for the monthly bonus', 100000));
+    let startCents; let bonusCents;
+    try {
+      startCents = 'start' in b && b.start !== '' ? money(b.start, 'Per placement started') : t.start_cents ?? 0;
+      bonusCents = 'bonus' in b && b.bonus !== '' ? money(b.bonus, 'Monthly bonus') : t.bonus_cents ?? 0;
+    } catch (e) { throw bad(e.message); }
+    if (startCents < 0 || bonusCents < 0) throw bad("Amounts can't be negative.");
+    return { ...out, revshare_pct: pct, pass_pct: passPct, share_months: shareMonths, start_cents: startCents, bonus_families: bonusFamilies, bonus_cents: bonusCents };
   };
 
   /** Adds a partner manager: an account that sees only the pipeline, and an email inviting them to set a password. */
@@ -506,9 +647,12 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
         .run(email, hashPassword(randomBytes(24).toString('hex')), name, countryCode(b.country)).lastInsertRowid;
       user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
     }
-    db.prepare(`INSERT INTO partner_team (user_id, base_cents, signed_cents, activated_cents, revshare_pct) VALUES (?,?,?,?,?)
+    db.prepare(`INSERT INTO partner_team (user_id, base_cents, signed_cents, activated_cents, revshare_pct, pass_pct, share_months, start_cents, bonus_families, bonus_cents)
+      VALUES (?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(user_id) DO UPDATE SET base_cents = excluded.base_cents, signed_cents = excluded.signed_cents, activated_cents = excluded.activated_cents,
-      revshare_pct = excluded.revshare_pct, active = 1`).run(user.id, r.base_cents, r.signed_cents, r.activated_cents, r.revshare_pct);
+      revshare_pct = excluded.revshare_pct, pass_pct = excluded.pass_pct, share_months = excluded.share_months, start_cents = excluded.start_cents,
+      bonus_families = excluded.bonus_families, bonus_cents = excluded.bonus_cents, active = 1`)
+      .run(user.id, r.base_cents, r.signed_cents, r.activated_cents, r.revshare_pct, r.pass_pct, r.share_months, r.start_cents, r.bonus_families, r.bonus_cents);
     db.prepare('UPDATE users SET suspended = 0 WHERE id = ?').run(user.id);
     Promise.resolve(mailer({ to: email, ...withMedia(teamInviteEmail({ name, email, link: `${publicBase()}/#/forgot` }),
       // What they'll be walking agencies through.
@@ -528,12 +672,12 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
     if (!t) throw notFound();
     const r = rates(req.body || {}, t);
     const active = 'active' in (req.body || {}) ? (req.body.active && req.body.active !== 'false' ? 1 : 0) : t.active;
-    db.prepare('UPDATE partner_team SET base_cents = ?, signed_cents = ?, activated_cents = ?, revshare_pct = ?, active = ? WHERE user_id = ?')
-      .run(r.base_cents, r.signed_cents, r.activated_cents, r.revshare_pct, active, t.user_id);
+    db.prepare('UPDATE partner_team SET base_cents = ?, signed_cents = ?, activated_cents = ?, revshare_pct = ?, pass_pct = ?, share_months = ?, start_cents = ?, bonus_families = ?, bonus_cents = ?, active = ? WHERE user_id = ?')
+      .run(r.base_cents, r.signed_cents, r.activated_cents, r.revshare_pct, r.pass_pct, r.share_months, r.start_cents, r.bonus_families, r.bonus_cents, active, t.user_id);
     db.prepare('UPDATE users SET suspended = ? WHERE id = ?').run(active ? 0 : 1, t.user_id);
     if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(t.user_id);
     return teamRow(t.user_id);
   }));
 
-  return { syncActivations, suggest, addTeamMember };
+  return { syncActivations, suggest, addTeamMember, creditPass, creditStart };
 }

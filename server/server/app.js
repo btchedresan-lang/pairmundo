@@ -1449,15 +1449,18 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     grantPass(p.family_id, 'rematch', `rematch-${g.id}`, REMATCH.pass_days, { quiet: true });
     notify(p.family_id, 'pass', 'Your Rematch Guarantee gave you {days} free days of the Family Pass to find your next au pair.', { days: REMATCH.pass_days }, '#/discover');
   };
+  // Family growth pay in Partnerships (pipeline.js), set once the pipeline is mounted.
+  let growthPay = null;
   /** Adds a pass, starting when the current one ends. A purchase already counted (same source and ref) is ignored. */
   const grantPass = (userId, source, ref = null, days = FAMILY_PASS.days, { quiet = false } = {}) => {
     if (ref && db.prepare('SELECT 1 FROM passes WHERE source = ? AND ref = ?').get(source, ref)) return false;
     const start = activePass(userId)?.ends_at ?? db.prepare("SELECT datetime('now') d").get().d;
-    db.prepare("INSERT INTO passes (user_id, source, ref, starts_at, ends_at) VALUES (?,?,?,?, datetime(?, ?))").run(userId, source, ref, start, start, `+${Number(days)} days`);
+    const passId = db.prepare("INSERT INTO passes (user_id, source, ref, starts_at, ends_at) VALUES (?,?,?,?, datetime(?, ?))").run(userId, source, ref, start, start, `+${Number(days)} days`).lastInsertRowid;
     // A family's first paid pass earns their ambassador a reward. Trials, the early family bonus, gift days, free days
     // from an admin and a Rematch Guarantee pass don't count.
     const plan = !['trial', 'early', 'gift', 'admin', 'rematch'].includes(source) && passPlan('days', Number(days));
     if (plan) addReward(userId, 'pass', AMBASSADOR_REWARDS.pass, `First Family Pass (${plan.price})`);
+    if (plan) growthPay?.creditPass(userId, passId, plan.amount, plan.price);
     if (!quiet) notify(userId, 'pass', 'Your Family Pass is active. You can now message au pairs and see who liked you.', {}, '#/likes');
     return true;
   };
@@ -2772,6 +2775,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     if (next === 'cancelled') claimRematch(p, p.status);
     // The stay has started: whoever an ambassador brought in, on either side, earns them the placement reward.
     if (next === 'active') for (const uid of [p.aupair_id, p.family_id]) addReward(uid, 'placement', AMBASSADOR_REWARDS.placement, `Placement ${p.id}`);
+    if (next === 'active') growthPay?.creditStart(p);
     // A Closed Loop agency whose pilot is over owes its fee for a stay that starts with one of its families.
     if (next === 'active') partners.placementStarted(p).catch((e) => console.error('Agency stay fee failed:', e.message));
     // So does a partner agency referral of either side, for the agency's referral fee.
@@ -3345,7 +3349,9 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
   // ---------- admin ----------
   // A leading ' stops spreadsheet apps from running a cell that starts like a formula.
   const csvCell = (v) => { if (v == null) return ''; let s = String(v); if (/^[=+\-@]/.test(s)) s = `'${s}`; return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const { addTeamMember } = mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDate, normEmail, csvCell, mailer, publicBase, hashPassword, notify, teamInviteEmail });
+  const pipelineApi = mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDate, normEmail, csvCell, mailer, publicBase, hashPassword, notify, teamInviteEmail });
+  const { addTeamMember } = pipelineApi;
+  growthPay = pipelineApi;
   mountHiring(api, { db, wrap, requireRole, rateLimit, HttpError, str, normEmail, mailer, publicBase, notify, video, addTeamMember });
   const community = mountCommunity(api, { db, wrap, requireAuth, requireRole, HttpError, str, normEmail, hashPassword, mailer, withMedia, publicBase, notify, csvCell, shortName });
   const nearby = mountNearby(api, { db, wrap, requireAuth, requireRole, HttpError, str, tx, notify, publicUser, getUser, getProfile, blockedBetween, closedApart,

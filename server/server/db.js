@@ -1203,6 +1203,21 @@ export function openDb(file = process.env.DB_FILE || 'data/aupair.db') {
         WHERE suspended = 1 AND contact_suspended_at IS NOT NULL;`);
   }
   if (!db.prepare('PRAGMA table_info(job_applications)').all().some((c) => c.name === 'location')) db.exec('ALTER TABLE job_applications ADD COLUMN location TEXT');
+  // Family growth pay (pipeline.js): a share of every Family Pass bought by families the team member brought in, through
+  // their own code or a partner code on one of their leads, plus an amount when a placement starts and a monthly bonus.
+  if (!db.prepare('PRAGMA table_info(partner_team)').all().some((c) => c.name === 'pass_pct')) {
+    db.exec(`ALTER TABLE partner_team ADD COLUMN pass_pct REAL NOT NULL DEFAULT 0;
+      ALTER TABLE partner_team ADD COLUMN share_months INTEGER NOT NULL DEFAULT 12;
+      ALTER TABLE partner_team ADD COLUMN start_cents INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE partner_team ADD COLUMN bonus_families INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE partner_team ADD COLUMN bonus_cents INTEGER NOT NULL DEFAULT 0;`);
+  }
+  // ref makes an automatic line count once (pass:<id>, start:<placement id>, families:<YYYY-MM>); member_id is the family.
+  if (!db.prepare('PRAGMA table_info(partner_commissions)').all().some((c) => c.name === 'ref')) {
+    db.exec(`ALTER TABLE partner_commissions ADD COLUMN ref TEXT;
+      ALTER TABLE partner_commissions ADD COLUMN member_id INTEGER;
+      CREATE UNIQUE INDEX IF NOT EXISTS partner_commissions_ref ON partner_commissions(user_id, ref) WHERE ref IS NOT NULL;`);
+  }
   return db;
 }
 
