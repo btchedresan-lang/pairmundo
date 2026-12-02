@@ -741,7 +741,7 @@ test('Family Pass on the website: Stripe Checkout link, and the pass once paid (
   const { createHmac } = await import('node:crypto');
   process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test';
   const db2 = openDb(':memory:');
-  db2.prepare("INSERT INTO ambassadors (code, name) VALUES ('PAYCO', 'Pay Ambassador')").run();
+  db2.prepare("INSERT INTO ambassadors (code, name, agreed_at) VALUES ('PAYCO', 'Pay Ambassador', datetime('now'))").run();
   const app2 = createApp(db2, { mailer: async (m) => { outbox.push(m); }, pusher: async (m) => m.map(() => ({ status: 'ok' })), checkout });
   const srv = await new Promise((r) => { const s = app2.listen(0, () => r(s)); });
   const b2 = `http://127.0.0.1:${srv.address().port}/api`;
@@ -1357,84 +1357,280 @@ test('flyer distributors get paid automatically to their Stripe account once a c
   assert.equal((await call(olle.token, 'POST', `/admin/ambassadors/${id}/payout`)).status, 403);
 });
 
-test('agency accounts: own sign-up, hidden from members, linked to a code by the admin, then see their numbers', async () => {
+test('agency accounts: sign up with their details, get their code at once, hidden from members, and the admin reviews them after', async () => {
   const { hashPassword } = await import('../server/auth.js');
   testDb.prepare("INSERT OR IGNORE INTO users (email, password_hash, role, name, email_verified) VALUES ('admin@test.io', ?, 'admin', 'Admin', 1)").run(hashPassword('password123'));
   const admin = (await call(null, 'POST', '/auth/login', { email: 'admin@test.io', password: 'password123' })).body.token;
+  const adminId = testDb.prepare("SELECT id FROM users WHERE email = 'admin@test.io'").get().id;
 
-  const res = await call(null, 'POST', '/auth/register', { email: 'dtall@agency.test', password: 'password123', role: 'agency', name: 'Bright Start Agency', country: 'ZW', ref_code: 'NOT-CHECKED' });
+  // Bad details are caught before any account is made.
+  assert.equal((await call(null, 'POST', '/auth/register', { email: 'dtall@agency.test', password: 'password123', role: 'agency', name: 'Bright Start Agency', country: 'ZW', works_as: 'everything' })).status, 400);
+  assert.equal((await call(null, 'POST', '/auth/register', { email: 'dtall@agency.test', password: 'password123', role: 'agency', name: 'Bright Start Agency', country: 'ZW', works_as: 'sending', website: 'not a site' })).status, 400);
+  assert.equal((await call(null, 'POST', '/auth/register', { email: 'dtall@agency.test', password: 'password123', role: 'agency', name: 'Bright Start Agency', country: 'ZW', works_as: 'sending', join_code: 'NOPE-NOPE' })).status, 400);
+  assert.equal(testDb.prepare("SELECT 1 FROM users WHERE email = 'dtall@agency.test'").get(), undefined);
+
+  const res = await call(null, 'POST', '/auth/register', { email: 'dtall@agency.test', password: 'password123', role: 'agency', name: 'Bright Start Agency', country: 'ZW',
+    works_as: 'sending', countries: ['SE', 'de', 'SE'], website: 'brightstart.test', contact_name: 'Dee Tall', phone: '+263 77 000 0000', ref_code: 'NOT-CHECKED' });
   assert.equal(res.status, 201, JSON.stringify(res.body));
+  assert.deepEqual(res.body.partner, { status: 'ready', code: 'BRIGHTSTART' });
   const ag = { token: res.body.token, id: res.body.user.id };
-  await call(ag.token, 'POST', '/auth/verify-email', { code: lastCode('dtall@agency.test') });
   let me = (await call(ag.token, 'GET', '/me')).body;
   assert.equal(me.user.role, 'agency');
   assert.equal(me.profile ?? null, null);
-  assert.deepEqual(me.profile_missing, []);
-  assert.equal(me.ambassador, null);
+  assert.deepEqual(me.ambassador, { code: 'BRIGHTSTART', kind: 'agency' }, 'the code is there before the email is even confirmed');
   assert.equal(testDb.prepare('SELECT ref_code FROM users WHERE id = ?').get(ag.id).ref_code, null, 'an agency is nobody\'s referral');
+  await call(ag.token, 'POST', '/auth/verify-email', { code: lastCode('dtall@agency.test') });
   // Members can't search, like or be found by an agency account.
   assert.equal((await call(ag.token, 'GET', '/discover')).status, 403);
   const fam = await register('agacct-fam@test.io', 'family', 'SE');
   assert.ok(!(await call(fam.token, 'GET', '/search?q=Bright')).body.results?.some((u) => u.id === ag.id));
-  // The admin is told, and sees it waiting for a code.
-  const adminId = testDb.prepare("SELECT id FROM users WHERE email = 'admin@test.io'").get().id;
-  assert.ok(testDb.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE '%Bright Start Agency%'").get(adminId));
-  let list = (await call(admin, 'GET', '/admin/ambassadors')).body;
-  assert.ok(list.partner_accounts.some((u) => u.email === 'dtall@agency.test'));
 
-  // Linking it to the agency's code takes it off the waiting list, tells the agency, and shows its numbers.
-  const r = await call(admin, 'POST', '/admin/ambassadors', { code: 'BRIGHT', name: 'Bright Start Agency', kind: 'agency', account_email: 'DTALL@agency.test' });
-  assert.equal(r.status, 201, JSON.stringify(r.body));
-  list = (await call(admin, 'GET', '/admin/ambassadors')).body;
-  assert.ok(!list.partner_accounts.some((u) => u.email === 'dtall@agency.test'));
-  assert.ok(testDb.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE '%BRIGHT%'").get(ag.id));
-  const ap = await call(null, 'POST', '/auth/register', { email: 'bright-ap@test.io', password: 'password123', role: 'aupair', name: 'Tendai Moyo', country: 'ZW', ref_code: 'bright' });
-  assert.equal(ap.status, 201);
-  me = (await call(ag.token, 'GET', '/me')).body;
-  assert.deepEqual(me.ambassador, { code: 'BRIGHT', kind: 'agency' });
-  const mine = (await call(ag.token, 'GET', '/me/ambassador')).body;
+  // Everything from sign-up is saved, and the agency sees its code, link, details and numbers.
+  let mine = (await call(ag.token, 'GET', '/me/ambassador')).body;
   assert.equal(mine.kind, 'agency');
+  assert.equal(mine.code, 'BRIGHTSTART');
+  assert.match(mine.link, /\?ref=BRIGHTSTART$/);
   assert.equal(mine.rewards, undefined, 'agencies see no rewards');
+  assert.equal(mine.payouts, undefined);
+  assert.deepEqual(mine.details, { name: 'Bright Start Agency', country: 'ZW', contact_name: 'Dee Tall', phone: '+263 77 000 0000', website: 'https://brightstart.test',
+    works_as: 'sending', countries: ['SE', 'DE'], about: null });
+  assert.deepEqual(mine.billing, { needed: false });
+  const ap = await call(null, 'POST', '/auth/register', { email: 'bright-ap@test.io', password: 'password123', role: 'aupair', name: 'Tendai Moyo', country: 'ZW', ref_code: 'brightstart' });
+  assert.equal(ap.status, 201);
+  mine = (await call(ag.token, 'GET', '/me/ambassador')).body;
   assert.deepEqual(mine.total, { aupairs: 1, profiles: 0, verified: 0, placements: 0 });
+  // One list shows everyone it brought in, by email invite or by code, with how far each got, and its au pair goal.
+  assert.equal((await call(ag.token, 'POST', '/agency/family-invites', { email: 'invited-ap@test.io', role: 'aupair', name: 'Rudo' })).status, 200);
+  const contacts = (await call(ag.token, 'GET', '/agency/contacts')).body;
+  assert.deepEqual([contacts.goal, contacts.aupairs_live], [50, 0]);
+  assert.deepEqual(contacts.contacts.map((c) => [c.email, c.method, c.status]).sort(), [['bright-ap@test.io', 'code', 'signed_up'], ['invited-ap@test.io', 'email', 'invited']]);
+  assert.match(mine.links.aupair, /\?ref=BRIGHTSTART#\/register\?role=aupair$/);
+  // It can change its details itself, but always says which side it works on.
+  assert.equal((await call(ag.token, 'PUT', '/me/partner', { works_as: '' })).status, 400);
+  const upd = await call(ag.token, 'PUT', '/me/partner', { works_as: 'both', about: 'Zimbabwe\'s friendliest au pairs.', phone: '' });
+  assert.equal(upd.status, 200, JSON.stringify(upd.body));
+  assert.deepEqual([upd.body.details.works_as, upd.body.details.phone, upd.body.details.about], ['both', null, 'Zimbabwe\'s friendliest au pairs.']);
+
+  // The admin is told, sees it as new to review, and can mark it reviewed, edit it or pause it.
+  assert.ok(testDb.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE 'New agency signed up: Bright Start Agency (BRIGHTSTART)%'").get(adminId));
+  const list = (await call(admin, 'GET', '/admin/ambassadors')).body;
+  assert.ok(!list.partner_accounts.some((u) => u.email === 'dtall@agency.test'), 'nothing waits for the admin');
+  const row = list.ambassadors.find((x) => x.code === 'BRIGHTSTART');
+  assert.deepEqual([row.self_signup, row.reviewed_at, row.network_side, row.earns], [true, null, 'both', false]);
+  assert.equal((await call(admin, 'POST', `/admin/ambassadors/${row.id}/reviewed`)).status, 200);
+  assert.ok((await call(admin, 'GET', `/admin/ambassadors/${row.id}`)).body.reviewed_at);
+  assert.equal((await call(admin, 'POST', `/admin/ambassadors/${row.id}`, { name: 'Bright Start Agency', active: false })).status, 200);
+  assert.equal((await call(ag.token, 'GET', '/me')).body.ambassador, null, 'a paused agency loses its page until the admin turns it back on');
+  await call(admin, 'POST', `/admin/ambassadors/${row.id}`, { name: 'Bright Start Agency', active: true });
+  // A code the agency picks itself is used when it's free.
+  const own = await call(null, 'POST', '/auth/register', { email: 'hi@pickme.test', password: 'password123', role: 'agency', name: 'Pick Me Au Pairs', country: 'ES', works_as: 'host', code: 'pick-es' });
+  assert.deepEqual(own.body.partner, { status: 'ready', code: 'PICK-ES' });
+  assert.equal((await call(null, 'POST', '/auth/register', { email: 'hi2@other.test', password: 'password123', role: 'agency', name: 'Other', country: 'ES', works_as: 'host', code: 'PICK-ES' })).status, 409);
 });
 
-test('ambassador accounts: anyone can sign up without being an au pair or family, and earns once linked to a code', async () => {
+test('agency accounts: a second sign-up from the same agency asks to join its code, and the agency approves it', async () => {
   const { hashPassword } = await import('../server/auth.js');
   testDb.prepare("INSERT OR IGNORE INTO users (email, password_hash, role, name, email_verified) VALUES ('admin@test.io', ?, 'admin', 'Admin', 1)").run(hashPassword('password123'));
   const admin = (await call(null, 'POST', '/auth/login', { email: 'admin@test.io', password: 'password123' })).body.token;
-  const adminId = testDb.prepare("SELECT id FROM users WHERE email = 'admin@test.io'").get().id;
+  // The YAIJ case: the agency's first account has its code, then someone signs up again with another Gmail address.
+  const first = await call(null, 'POST', '/auth/register', { email: 'yayasan.test@gmail.com', password: 'password123', role: 'agency', name: 'YAIJ', country: 'ID', works_as: 'sending' });
+  assert.deepEqual(first.body.partner, { status: 'ready', code: 'YAIJ' });
+  const second = await call(null, 'POST', '/auth/register', { email: 'program.test@gmail.com', password: 'password123', role: 'agency', name: 'Yaij', country: 'ID', works_as: 'sending' });
+  assert.equal(second.status, 201);
+  assert.deepEqual(second.body.partner, { status: 'joining', agency: 'YAIJ', typed: false });
+  let me = (await call(second.body.token, 'GET', '/me')).body;
+  assert.deepEqual([me.ambassador, me.partner_pending], [null, { agency: 'YAIJ', code: 'YAIJ' }]);
+  assert.equal(testDb.prepare("SELECT COUNT(*) n FROM ambassadors WHERE name LIKE 'yaij' COLLATE NOCASE").get().n, 1, 'no second code');
+  assert.ok((await call(admin, 'GET', '/admin/ambassadors')).body.pending_logins.some((l) => l.email === 'program.test@gmail.com'));
 
-  const res = await call(null, 'POST', '/auth/register', { email: 'coach@school.test', password: 'password123', role: 'ambassador', name: 'Lena Berg', country: 'SE', ref_code: 'NOT-CHECKED' });
+  // The agency's main account sees the request on its page and approves it; the new login then runs the same page.
+  const firstId = first.body.user.id;
+  assert.ok(testDb.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE '%program.test@gmail.com%'").get(firstId));
+  let page = (await call(first.body.token, 'GET', '/me/ambassador')).body;
+  const req = page.logins.find((l) => l.email === 'program.test@gmail.com');
+  assert.equal(req.status, 'pending');
+  assert.equal((await call(second.body.token, 'POST', `/me/partner/logins/${req.id}`, { decision: 'approve' })).status, 404, 'the asker can\'t approve itself');
+  page = (await call(first.body.token, 'POST', `/me/partner/logins/${req.id}`, { decision: 'approve' })).body;
+  assert.equal(page.logins.find((l) => l.email === 'program.test@gmail.com').status, 'active');
+  me = (await call(second.body.token, 'GET', '/me')).body;
+  assert.deepEqual([me.ambassador, me.partner_pending], [{ code: 'YAIJ', kind: 'agency' }, null]);
+  const team = (await call(second.body.token, 'GET', '/me/ambassador')).body;
+  assert.deepEqual([team.code, team.owner], ['YAIJ', false]);
+  assert.equal((await call(second.body.token, 'GET', '/agency/families')).status, 200, 'an approved login runs the agency\'s space');
+  assert.equal((await call(second.body.token, 'POST', `/me/partner/logins/${req.id}`, { decision: 'remove' })).status, 403, 'only the main account manages logins');
+
+  // A typed agency code asks to join too. A sign-up that only looks like another agency can say it isn't and get its own code.
+  const typed = await call(null, 'POST', '/auth/register', { email: 'staff@yaij.test', password: 'password123', role: 'agency', name: 'Staff', country: 'ID', join_code: 'yaij' });
+  assert.deepEqual(typed.body.partner, { status: 'joining', agency: 'YAIJ', typed: true });
+  const lookalike = await call(null, 'POST', '/auth/register', { email: 'hello@yaij-kenya.test', password: 'password123', role: 'agency', name: 'YAIJ', country: 'KE', works_as: 'host' });
+  assert.equal(lookalike.body.partner.status, 'joining');
+  assert.equal((await call(lookalike.body.token, 'POST', '/me/partner/separate', {})).status, 400, 'it says which side it works on');
+  const sep = await call(lookalike.body.token, 'POST', '/me/partner/separate', { works_as: 'host' });
+  assert.deepEqual(sep.body, { code: 'YAIJ-2' });
+  assert.deepEqual((await call(lookalike.body.token, 'GET', '/me')).body.ambassador, { code: 'YAIJ-2', kind: 'agency' });
+  // Declining tells the asker; the admin can approve or decline any request too.
+  const l = (await call(admin, 'GET', '/admin/ambassadors')).body.pending_logins.find((x) => x.email === 'staff@yaij.test');
+  assert.equal((await call(admin, 'POST', `/admin/partner-logins/${l.id}`, { decision: 'decline' })).status, 200);
+  assert.ok(testDb.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE '%didn''t approve your login%'").get(typed.body.user.id));
+  // When the main account is deleted, the approved login takes the agency over instead of closing it.
+  assert.equal((await call(first.body.token, 'DELETE', '/me', { password: 'password123' })).status, 200);
+  assert.equal(testDb.prepare("SELECT user_id FROM ambassadors WHERE code = 'YAIJ'").get().user_id, second.body.user.id);
+  assert.equal((await call(second.body.token, 'GET', '/me/ambassador')).body.owner, true);
+});
+
+test('agency and ambassador accounts from before self sign-up: the admin settles them in one click', async () => {
+  const { hashPassword } = await import('../server/auth.js');
+  testDb.prepare("INSERT OR IGNORE INTO users (email, password_hash, role, name, email_verified) VALUES ('admin@test.io', ?, 'admin', 'Admin', 1)").run(hashPassword('password123'));
+  const admin = (await call(null, 'POST', '/auth/login', { email: 'admin@test.io', password: 'password123' })).body.token;
+  // Accounts made the old way, with no code. One looks like an agency already on PairMundo that has no account of its own.
+  const old = (email, role, name, country) => Number(testDb.prepare("INSERT INTO users (email, password_hash, role, name, country, email_verified) VALUES (?, 'x', ?, ?, ?, 1)").run(email, role, name, country).lastInsertRowid);
+  const viajera = old('info@laviajera.test', 'agency', 'La Viajera Inteligente', 'CO');
+  const iala = old('iala@old.test', 'agency', 'IALA', 'ES');
+  const amb = old('amb@old.test', 'ambassador', 'Olga Old', 'SE');
+  const r = await call(admin, 'POST', '/admin/ambassadors', { code: 'IALA-ES', name: 'IALA', kind: 'agency' });
+  assert.equal(r.status, 201);
+  let w = (await call(admin, 'GET', '/admin/ambassadors')).body.partner_accounts;
+  assert.equal(w.find((u) => u.id === viajera).suggestion, 'code');
+  assert.equal(w.find((u) => u.id === viajera).new_code, 'VIAJERA');
+  assert.deepEqual(w.find((u) => u.id === iala).suggestion, { join: r.body.id, agency: 'IALA', code: 'IALA-ES' });
+  const done = (await call(admin, 'POST', '/admin/partner-accounts')).body.done.filter((d) => /@(old|laviajera)\.test$/.test(d.email));
+  assert.deepEqual(done.map((d) => [d.email, d.code || d.joined]).sort(), [['amb@old.test', 'OLGAOLD'], ['iala@old.test', 'IALA-ES'], ['info@laviajera.test', 'VIAJERA']]);
+  w = (await call(admin, 'GET', '/admin/ambassadors')).body.partner_accounts;
+  assert.ok(![viajera, iala, amb].some((id) => w.some((u) => u.id === id)));
+  // IALA's account became the main account of the code the admin already had for it.
+  assert.equal(testDb.prepare("SELECT user_id FROM ambassadors WHERE code = 'IALA-ES'").get().user_id, iala);
+  assert.ok(testDb.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE '%Your agency code VIAJERA is ready%'").get(viajera));
+  // The ambassador has a code, but earns only after accepting the agreement on their page.
+  assert.equal(testDb.prepare("SELECT agreed_at FROM ambassadors WHERE code = 'OLGAOLD'").get().agreed_at, null);
+});
+test('ambassador accounts: sign up and accept the agreement in one go, get a code at once, and set up their own payouts', async () => {
+  const { hashPassword } = await import('../server/auth.js');
+  testDb.prepare("INSERT OR IGNORE INTO users (email, password_hash, role, name, email_verified) VALUES ('admin@test.io', ?, 'admin', 'Admin', 1)").run(hashPassword('password123'));
+  const admin = (await call(null, 'POST', '/auth/login', { email: 'admin@test.io', password: 'password123' })).body.token;
+  const res = await call(null, 'POST', '/auth/register', { email: 'coach@school.test', password: 'password123', role: 'ambassador', name: 'Lena Berg', country: 'SE', agree: true });
   assert.equal(res.status, 201, JSON.stringify(res.body));
+  assert.deepEqual(res.body.partner, { status: 'ready', code: 'LENABERG' });
   const amb = { token: res.body.token, id: res.body.user.id };
   await call(amb.token, 'POST', '/auth/verify-email', { code: lastCode('coach@school.test') });
   let me = (await call(amb.token, 'GET', '/me')).body;
-  assert.equal(me.user.role, 'ambassador');
-  assert.equal(me.profile ?? null, null);
-  assert.deepEqual(me.profile_missing, []);
-  assert.equal(me.ambassador, null);
-  assert.equal(testDb.prepare('SELECT ref_code FROM users WHERE id = ?').get(amb.id).ref_code, null);
+  assert.deepEqual(me.ambassador, { code: 'LENABERG', kind: 'ambassador' });
   assert.equal((await call(amb.token, 'GET', '/discover')).status, 403);
-  const fam = await register('ambacct-fam@test.io', 'family', 'SE');
-  assert.ok(!(await call(fam.token, 'GET', '/search?q=Lena')).body.results?.some((u) => u.id === amb.id));
-  assert.ok(testDb.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE 'New ambassador account: Lena Berg%'").get(adminId));
-  let list = (await call(admin, 'GET', '/admin/ambassadors')).body;
-  assert.equal(list.partner_accounts.find((u) => u.email === 'coach@school.test')?.role, 'ambassador');
-
-  // Linking it to a code tells them, and families who join with it earn them a reward like any ambassador.
-  const r = await call(admin, 'POST', '/admin/ambassadors', { code: 'LENA-SE', name: 'Lena Berg', account_email: 'coach@school.test' });
-  assert.equal(r.status, 201, JSON.stringify(r.body));
-  list = (await call(admin, 'GET', '/admin/ambassadors')).body;
-  assert.ok(!list.partner_accounts.some((u) => u.email === 'coach@school.test'));
-  assert.ok(testDb.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE '%ambassador code LENA-SE%'").get(amb.id));
-  const joined = await call(null, 'POST', '/auth/register', { email: 'lena-fam@test.io', password: 'password123', role: 'family', name: 'Familjen Ek', country: 'SE', ref_code: 'lena-se' });
+  let mine = (await call(amb.token, 'GET', '/me/ambassador')).body;
+  assert.ok(mine.agreement.accepted_at);
+  assert.equal(mine.earns, true);
+  assert.deepEqual([mine.payouts.enabled, mine.payouts.started, mine.payouts.ready], [true, false, false]);
+  const joined = await call(null, 'POST', '/auth/register', { email: 'lena-fam@test.io', password: 'password123', role: 'family', name: 'Familjen Ek', country: 'SE', ref_code: 'lenaberg' });
   assert.equal(joined.status, 201);
-  me = (await call(amb.token, 'GET', '/me')).body;
-  assert.deepEqual(me.ambassador, { code: 'LENA-SE', kind: 'ambassador' });
-  const mine = (await call(amb.token, 'GET', '/me/ambassador')).body;
-  assert.equal(mine.kind, 'ambassador');
-  assert.ok(mine.rewards.pass > 0);
-  assert.equal(mine.total.families, 1);
+  assert.equal((await call(amb.token, 'GET', '/me/ambassador')).body.total.families, 1);
+
+  // Without ticking the agreement, the code works but earns nothing until they accept it on their page.
+  const r2 = await call(null, 'POST', '/auth/register', { email: 'later@school.test', password: 'password123', role: 'ambassador', name: 'Sam Later', country: 'SE' });
+  const later = { token: r2.body.token, id: r2.body.user.id };
+  mine = (await call(later.token, 'GET', '/me/ambassador')).body;
+  assert.deepEqual([mine.code, mine.agreement.accepted_at, mine.earns, mine.payouts], ['SAMLATER', null, false, undefined]);
+  assert.equal((await call(later.token, 'POST', '/me/ambassador/payouts')).status, 404, 'no payouts before the agreement');
+  assert.equal((await call(later.token, 'POST', '/me/partner/agree', { agree: true })).status, 400, 'they type their name');
+  mine = (await call(later.token, 'POST', '/me/partner/agree', { agree: true, name: 'Sam Later' })).body;
+  assert.equal(mine.earns, true);
+  assert.match(testDb.prepare("SELECT agreement FROM ambassadors WHERE code = 'SAMLATER'").get().agreement, /Click-through .* Sam Later/);
+
+  // Payouts: Stripe's page takes their bank details; last month's rewards go out once their account is ready.
+  const setup = await call(amb.token, 'POST', '/me/ambassador/payouts');
+  assert.equal(setup.status, 200, JSON.stringify(setup.body));
+  assert.match(setup.body.url, /connect\.stripe\.test\/setup\/acct_test_\d+\?back=.*%23%2Fambassador/);
+  const a = testDb.prepare("SELECT * FROM ambassadors WHERE code = 'LENABERG'").get();
+  testDb.prepare("INSERT INTO referral_rewards (ambassador_id, user_id, kind, amount_cents, created_at) VALUES (?, ?, 'pass', 1500, datetime('now', 'start of month', '-3 days'))").run(a.id, joined.body.user.id);
+  testDb.prepare("INSERT INTO referral_rewards (ambassador_id, user_id, kind, amount_cents) VALUES (?, NULL, 'profile', 200)").run(a.id);
+  const before = stripeFake.transfers.length;
+  stripeFake.accounts.set(a.stripe_account, true);
+  mine = (await call(amb.token, 'GET', '/me/ambassador')).body;
+  assert.equal(mine.payouts.ready, true);
+  assert.equal(stripeFake.transfers.length, before + 1);
+  const t = stripeFake.transfers.at(-1);
+  assert.deepEqual([t.amount, t.currency, t.accountId], [1500, 'usd', a.stripe_account], 'only last month\'s rewards, in US dollars');
+  assert.equal(testDb.prepare('SELECT COUNT(*) n FROM referral_rewards WHERE ambassador_id = ? AND paid_at IS NULL').get(a.id).n, 1);
+  await app.sendRewardPayouts();
+  assert.equal(stripeFake.transfers.length, before + 1, 'this month\'s reward waits for next month');
+  // The admin can pay everything now, and in local currency at a set rate.
+  process.env.REWARD_PAYOUT_CURRENCY = 'sek'; process.env.REWARD_USD_RATE = '10.5';
+  const now = await call(admin, 'POST', `/admin/ambassadors/${a.id}/reward-payout`);
+  delete process.env.REWARD_PAYOUT_CURRENCY; delete process.env.REWARD_USD_RATE;
+  assert.equal(now.status, 200, JSON.stringify(now.body));
+  assert.deepEqual([stripeFake.transfers.at(-1).amount, stripeFake.transfers.at(-1).currency], [2100, 'sek']);
+  assert.equal((await call(admin, 'POST', `/admin/ambassadors/${a.id}/reward-payout`)).status, 400, 'nothing more is owed');
+  assert.equal((await call(admin, 'GET', `/admin/ambassadors/${a.id}`)).body.reward_payouts.length, 2);
+  assert.ok(testDb.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE 'PairMundo paid you US$15 in referral rewards%'").get(amb.id));
+  // An agency never earns, so it has no payouts to set up.
+  const ag = await call(null, 'POST', '/auth/register', { email: 'noearn@agency.test', password: 'password123', role: 'agency', name: 'No Earn Agency', country: 'SE', works_as: 'host' });
+  assert.equal((await call(ag.body.token, 'POST', '/me/ambassador/payouts')).status, 404);
+});
+
+test('Closed Loop billing: the agency subscribes on Stripe, its pilot is a free trial, and stay fees go on its next invoice', async () => {
+  const { hashPassword } = await import('../server/auth.js');
+  const { createHmac } = await import('node:crypto');
+  const calls = [];
+  const billing = {
+    async customer({ ambassadorId }) { calls.push(['customer', ambassadorId]); return `cus_${ambassadorId}`; },
+    async subscribe(o) { calls.push(['subscribe', o]); return { id: 'cs_loop', url: 'https://checkout.stripe.test/cs_loop' }; },
+    async checkoutResult(id) { return id === 'cs_loop' ? { subscription: 'sub_1', customer: calls.find((c) => c[0] === 'customer') && `cus_${calls.find((c) => c[0] === 'customer')[1]}`, ambassadorId: calls.find((c) => c[0] === 'customer')[1] } : null; },
+    async status() { return 'trialing'; },
+    async portal(customer) { return `https://billing.stripe.test/${customer}`; },
+    async charge(o) { calls.push(['charge', o]); return `ii_${calls.length}`; },
+  };
+  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test';
+  const db2 = openDb(':memory:');
+  const app2 = createApp(db2, { mailer: async () => {}, pusher: async (m) => m.map(() => ({ status: 'ok' })), billing });
+  const srv = await new Promise((r) => { const s = app2.listen(0, () => r(s)); });
+  const b2 = `http://127.0.0.1:${srv.address().port}/api`;
+  const call2 = async (token, method, path, body) => {
+    const res = await fetch(b2 + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, body: await res.json() };
+  };
+  try {
+    db2.prepare("INSERT INTO users (email, password_hash, role, name, email_verified) VALUES ('admin@test.io', ?, 'admin', 'Admin', 1)").run(hashPassword('password123'));
+    const admin = (await call2(null, 'POST', '/auth/login', { email: 'admin@test.io', password: 'password123' })).body.token;
+    const reg = await call2(null, 'POST', '/auth/register', { email: 'loop@agency.test', password: 'password123', role: 'agency', name: 'Loop Nannies', country: 'SE', works_as: 'host' });
+    const ag = reg.body.token;
+    let page = (await call2(ag, 'GET', '/me/ambassador')).body;
+    assert.deepEqual(page.billing, { needed: false }, 'agencies without the Closed Loop pay nothing');
+    assert.equal((await call2(ag, 'POST', '/me/agency/billing')).status, 400);
+    // The admin turns on its Closed Loop with a pilot that runs a few more weeks.
+    const id = page.id ?? db2.prepare("SELECT id FROM ambassadors WHERE code = 'LOOPNANNIES'").get().id;
+    const pilot = new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10);
+    await call2(admin, 'POST', `/admin/ambassadors/${id}`, { name: 'Loop Nannies', closed_network: true, pilot_until: pilot });
+    page = (await call2(ag, 'GET', '/me/ambassador')).body;
+    assert.deepEqual([page.billing.needed, page.billing.in_pilot, page.billing.subscribed, page.billing.plan.monthly], [true, true, false, 12900]);
+    const go = await call2(ag, 'POST', '/me/agency/billing');
+    assert.equal(go.status, 200, JSON.stringify(go.body));
+    assert.equal(go.body.url, 'https://checkout.stripe.test/cs_loop');
+    const sub = calls.find((c) => c[0] === 'subscribe')[1];
+    assert.deepEqual([sub.customer, sub.trialEnd, sub.founding], [`cus_${id}`, pilot, true]);
+    // Back from Stripe: the plan shows as set up, and the billing portal opens.
+    page = (await call2(ag, 'POST', '/me/agency/billing/cs_loop')).body;
+    assert.deepEqual([page.billing.status, page.billing.subscribed, page.billing.can_manage], ['trialing', true, true]);
+    assert.equal((await call2(ag, 'POST', '/me/agency/billing-portal')).body.url, `https://billing.stripe.test/cus_${id}`);
+    // Stripe says a payment failed: the agency and the admin hear.
+    const event = JSON.stringify({ type: 'customer.subscription.updated', data: { object: { id: 'sub_1', status: 'past_due' } } });
+    const tsec = Math.floor(Date.now() / 1000);
+    const sig = createHmac('sha256', 'whsec_test').update(`${tsec}.${event}`).digest('hex');
+    await fetch(`${b2}/stripe/webhook`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Stripe-Signature': `t=${tsec},v1=${sig}` }, body: event });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(db2.prepare('SELECT plan_status FROM ambassadors WHERE id = ?').get(id).plan_status, 'past_due');
+    assert.ok(db2.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE '%payment didn''t go through%'").get(reg.body.user.id));
+    // After the pilot, a stay that starts with one of its families adds the stay fee to its next invoice, once.
+    db2.prepare("UPDATE ambassadors SET pilot_until = '2026-01-01' WHERE id = ?").run(id);
+    const fam = Number(db2.prepare("INSERT INTO users (email, password_hash, role, name, country, ref_code) VALUES ('lf@test.io', 'x', 'family', 'Loop Family', 'SE', 'LOOPNANNIES')").run().lastInsertRowid);
+    const au = Number(db2.prepare("INSERT INTO users (email, password_hash, role, name, country) VALUES ('la@test.io', 'x', 'aupair', 'Ana Loop', 'CO')").run().lastInsertRowid);
+    const pl = Number(db2.prepare("INSERT INTO placements (aupair_id, family_id, country, start_date, end_date, weekly_hours, pocket_money, status, created_by) VALUES (?, ?, 'SE', '2027-01-01', '2027-12-31', 25, 4000, 'confirmed', ?)").run(au, fam, fam).lastInsertRowid);
+    const famTok = (await (async () => { db2.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword('password123'), fam); return (await call2(null, 'POST', '/auth/login', { email: 'lf@test.io', password: 'password123' })).body.token; })());
+    const st = await call2(famTok, 'POST', `/placements/${pl}/status`, { status: 'active' });
+    assert.equal(st.status, 200, JSON.stringify(st.body));
+    await new Promise((r) => setTimeout(r, 50));
+    const charge = calls.filter((c) => c[0] === 'charge');
+    assert.equal(charge.length, 1);
+    assert.deepEqual([charge[0][1].customer, charge[0][1].amount, charge[0][1].currency], [`cus_${id}`, 7500, 'eur']);
+    assert.equal((await call2(admin, 'GET', `/admin/ambassadors/${id}`)).body.charges[0].status, 'billed');
+  } finally { srv.close(); }
 });
 
 test('ambassador accounts: a database from before them gets the wider role check', async () => {
@@ -2456,6 +2652,8 @@ test('agency approval: families wait for their agency, which tracks each one thr
 
   // Only the agency's own account sees and moves its families.
   const boss = await register('boss@gatenannies.test', 'agency', 'AU', 'Boss', { complete: false });
+  // (Sign-up gave it a code of its own; without one, an agency account has no families to see.)
+  testDb.prepare('DELETE FROM ambassadors WHERE user_id = ?').run(boss.id);
   assert.equal((await call(boss.token, 'GET', '/agency/families')).status, 403);
   testDb.prepare("UPDATE ambassadors SET user_id = ? WHERE code = 'GATEDEMO'").run(boss.id);
   r = await call(boss.token, 'GET', '/agency/families');

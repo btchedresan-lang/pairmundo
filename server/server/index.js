@@ -29,7 +29,7 @@ const port = Number(process.env.PORT || 3000);
 const backups = createBackups(db);
 backups.start();
 const app = createApp(db, { backups });
-// Flyer distributors' automatic payouts, Family Pass expiry reminders, "time to look for your next au pair" nudges, "someone new joined" alerts and "finish your profile" and "verify your ID" nudges: check every hour.
+// Flyer distributors' and ambassadors' automatic payouts, Family Pass expiry reminders, "time to look for your next au pair" nudges, "someone new joined" alerts and "finish your profile" and "verify your ID" nudges: check every hour.
 setInterval(() => {
   demo();
   try { app.sendPassReminders(); } catch (e) { console.error('Pass reminders failed:', e.message); }
@@ -39,6 +39,7 @@ setInterval(() => {
   try { app.sendRatingRequests(); } catch (e) { console.error('Rating requests failed:', e.message); }
   try { app.sendIdNudges(); } catch (e) { console.error('ID nudges failed:', e.message); }
   app.sendFlyerPayouts().catch((e) => console.error('Flyer payouts failed:', e.message));
+  app.sendRewardPayouts().catch((e) => console.error('Reward payouts failed:', e.message));
 }, 60 * 60 * 1000).unref();
 // Unread chat messages: email whoever hasn't read a message for 30 minutes (at most one email every 12 hours each).
 setInterval(() => {

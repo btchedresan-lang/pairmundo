@@ -24,6 +24,8 @@ import { findContacts, redactContacts, scanProfile, KIND_LABEL, PROFILE_TEXT_FIE
 import { createBackups } from './backup.js';
 import { createVideo, CALL_HOURS } from './video.js';
 import { createPayouts } from './payouts.js';
+import { createBilling } from './billing.js';
+import { mountPartners, PARTNER_OF } from './partners.js';
 import { createSocial, SocialError, socialProviders } from './social.js';
 import { createGeo } from './geo.js';
 
@@ -73,6 +75,8 @@ export const REMATCH = { id: 'rematch', price: '€29', amount: 2900, currency: 
 /** What an ambassador earns for people who join with their referral code, in US cents (ambassadors are paid in
  *  dollars, whatever the Family Pass costs). Au pair profile rewards count only once the au pair's ID is verified,
  *  and stop at the monthly cap, because a profile alone is easy to fake. */
+/** How many au pairs with a live profile each partner agency aims for. */
+export const AGENCY_AUPAIR_GOAL = 50;
 export const AMBASSADOR_REWARDS = { currency: 'usd', profile: 200, profile_monthly_cap: 10000, pass: 1500, placement: 4000 };
 
 /** Certificates an au pair adds themselves: one per kind, with a short note such as "IELTS 7.0" or "Red Cross, 2026". */
@@ -116,7 +120,7 @@ export function seedPrograms(db) {
   }
 }
 
-export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), social = createSocial(), geo } = {}) {
+export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo } = {}) {
   const UPLOAD_DIR = process.env.UPLOAD_DIR || 'data/uploads';
   // Demo accounts' addresses don't exist, so nothing is sent to them.
   const sendMail = mailer;
@@ -467,8 +471,9 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
   const addReward = (userId, kind, amount, note = null) => {
     const u = getUser(userId);
     const a = u?.ref_code ? db.prepare('SELECT * FROM ambassadors WHERE code = ?').get(u.ref_code) : null;
-    // Partner agencies tag their au pairs but earn nothing; flyer distributors are paid per flyer instead.
-    if (!a?.active || a.kind !== 'ambassador' || a.user_id === u.id || u.suspended || u.demo || u.test_account) return;
+    // Ambassadors earn once they accepted the agreement. Partner agencies tag their au pairs and earn only when the admin
+    // switched it on for them; flyer distributors are paid per flyer instead.
+    if (!a?.active || !partners.earns(a) || a.user_id === u.id || u.suspended || u.demo || u.test_account) return;
     if (kind === 'profile') {
       const used = db.prepare("SELECT COALESCE(SUM(amount_cents), 0) n FROM referral_rewards WHERE ambassador_id = ? AND kind = 'profile' AND created_at >= datetime('now', 'start of month')").get(a.id).n;
       amount = Math.max(0, Math.min(amount, AMBASSADOR_REWARDS.profile_monthly_cap - used));
@@ -618,7 +623,11 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     return ready;
   };
   const payoutInfo = (a) => ({ enabled: !!payouts, started: !!a.stripe_account, ready: !!a.payouts_ready });
+  // Self-serve agencies and ambassadors: sign-up, extra logins, the agreement, reward payouts and agency billing.
+  const partners = mountPartners(api, { db, tx, json, wrap, requireAuth, requireRole, HttpError, str, normEmail, notify, publicBase: () => publicBase(), payouts, billing,
+    referralCode, getUser, refreshPayoutAccount: (a) => refreshPayoutAccount(a), AMBASSADOR_REWARDS });
   // Hourly: pay every ready distributor what's owed, quietly (the admin hears about a failure at most once a day each).
+  app.sendRewardPayouts = () => partners.sendRewardPayouts();
   app.sendFlyerPayouts = async () => {
     if (!payouts) return;
     for (const a of db.prepare("SELECT * FROM ambassadors WHERE kind = 'distributor' AND active = 1 AND stripe_account IS NOT NULL").all()) {
@@ -643,13 +652,13 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     FROM flyer_sessions s WHERE s.ambassador_id = ? ORDER BY s.delivered_on DESC, s.id DESC LIMIT 500`).all(a.id);
   // An agency earns no rewards, so its done profiles are counted from the profiles themselves.
   const statsOf = (a, month) => (a.kind === 'distributor' ? distributorStats(a, month)
-    : a.kind === 'agency' ? { ...ambassadorStats(a, month), profiles: agencyStats(a, month).profiles } : ambassadorStats(a, month));
+    : a.kind === 'agency' && !a.earns_rewards ? { ...ambassadorStats(a, month), profiles: agencyStats(a, month).profiles } : ambassadorStats(a, month));
 
   const adminAmbassador = (id, month = null, detail = true) => {
     const a = db.prepare('SELECT a.*, COALESCE(u.email, a.invite_email) account_email FROM ambassadors a LEFT JOIN users u ON u.id = a.user_id WHERE a.id = ?').get(Number(id));
     if (!a) throw notFound();
     return {
-      ...a, active: !!a.active, link: referralLink(a), areas: areasOf(a), stats: statsOf(a, month),
+      ...a, active: !!a.active, link: referralLink(a), areas: areasOf(a), stats: statsOf(a, month), ...partners.adminView(a),
       gifts: db.prepare('SELECT COUNT(*) saved, COUNT(redeemed_at) redeemed FROM ref_gifts WHERE ambassador_id = ?').get(a.id),
       ...(detail ? {
         referrals: db.prepare('SELECT id, name, role, country, created_at, suspended FROM users WHERE ref_code = ? ORDER BY created_at DESC, id DESC LIMIT 500').all(a.code),
@@ -724,11 +733,6 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       if (!partner) db.prepare(`INSERT INTO ${role === 'aupair' ? 'aupair_profiles' : 'family_profiles'} (user_id) VALUES (?)`).run(id);
       return getUser(id);
     });
-    // The admin links a new agency or ambassador account to its code, unless it was invited to one.
-    if (partner && !db.prepare('SELECT 1 FROM ambassadors WHERE user_id IS NULL AND invite_email = ?').get(email)) {
-      const text = role === 'agency' ? 'New agency account: {name}. Link it to a code under Ambassadors.' : 'New ambassador account: {name}. Link it to a code under Ambassadors.';
-      for (const a of db.prepare("SELECT id FROM users WHERE role = 'admin'").all()) notify(a.id, role, text, { name: user.name }, '#/admin/ambassadors');
-    }
     // New families can get a free trial of the Family Pass (FAMILY_TRIAL_DAYS, off unless set).
     if (role === 'family' && trialDays()) grantPass(user.id, 'trial', `signup-${user.id}`, trialDays(), { quiet: true });
     // Families who sign up before launch (or kept a spot from the waitlist) get the early family bonus, while spots last.
@@ -756,7 +760,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('Enter a valid email.');
     if (!password || String(password).length < 8) throw bad('Password must be at least 8 characters.');
     // A partner agency, or an ambassador who is neither an au pair nor a family, signs up for an account with no
-    // profile; PairMundo then links it to their code.
+    // profile, and gets its code straight away (see partners.js).
     if (!['aupair', 'family', 'agency', 'ambassador'].includes(role)) throw bad('Choose au pair or host family.');
     const partner = role === 'agency' || role === 'ambassador';
     if (!str(name)) throw bad('Name is required.');
@@ -768,13 +772,15 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     if (!partner) ambassador ??= carriedReferral(email, role);
     const source = str(req.body?.source, 60)?.toLowerCase() ?? waited?.source ?? null;
     if (db.prepare('SELECT 1 FROM users WHERE lower(trim(email)) = ?').get(email)) throw new HttpError(409, 'An account with this email already exists.');
+    const partnerFields = partner ? partners.signupFields(req.body, role, email) : null;
     const user = createMember({ email, password, role, name, country, city, lang: pickLang(req.get('accept-language')), source, ambassador });
     if (['family', 'aupair'].includes(role)) db.prepare('UPDATE agency_family_invites SET user_id = ? WHERE email = ? AND user_id IS NULL').run(user.id, email);
+    const partnerStatus = partner ? partners.afterSignup(user, partnerFields, partnerLinked) : undefined;
     issueCode(user, 'verify');
     const s = createSession(db, user.id);
     setCookie(res, s.token);
     res.status(201);
-    return { user: { ...publicUser(user, user), email: user.email, email_verified: false }, token: s.token };
+    return { user: { ...publicUser(user, user), email: user.email, email_verified: false }, token: s.token, ...(partner ? { partner: partnerStatus } : {}) };
   }));
 
   // ---------- finishing a profile started from the waitlist ----------
@@ -921,7 +927,9 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       profile_missing: profileGaps(u),
       pass: passView(u),
       rating: ratingSummary(u.id),
-      ambassador: db.prepare('SELECT code, kind FROM ambassadors WHERE user_id = ? AND active = 1').get(u.id) ?? null,
+      ambassador: db.prepare(`SELECT code, kind FROM ambassadors WHERE ${PARTNER_OF} AND active = 1 ORDER BY user_id = ? DESC LIMIT 1`).get(u.id, u.id, u.id) ?? null,
+      // An agency account that asked to join its agency's existing code, and waits for an answer.
+      ...(u.role === 'agency' ? { partner_pending: (({ agency, code } = {}) => (agency ? { agency, code } : null))(partners.pendingLogin(u.id)) } : {}),
       // A Community Manager's city, for their page.
       ...(u.role === 'ambassador' ? { community: (({ city, country } = {}) => (city ? { city, country } : null))(community.managerOf(u) ?? {}) } : {}),
       // Whether agencies can find partner agencies and show memberships (AGENCY_NETWORK=on).
@@ -1001,7 +1009,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
   const deleteAccount = (u) => {
     const photos = photosOf(u).filter(storage.owns);
     const spaces = u.role === 'agency' ? db.prepare("SELECT * FROM ambassadors WHERE user_id = ? AND kind = 'agency'").all(u.id) : [];
-    const members = spaces.filter((a) => a.active).flatMap((a) => db.prepare("SELECT id FROM users WHERE ref_code = ? AND role IN ('aupair', 'family')").all(a.code)
+    const members = spaces.filter((a) => a.active && !db.prepare("SELECT 1 FROM partner_logins WHERE ambassador_id = ? AND status = 'active' AND user_id != ?").get(a.id, u.id)).flatMap((a) => db.prepare("SELECT id FROM users WHERE ref_code = ? AND role IN ('aupair', 'family')").all(a.code)
       .map((m) => ({ id: m.id, agency: a.name })));
     tx(db, () => {
       const mine = 'SELECT id FROM placements WHERE aupair_id = ? OR family_id = ?';
@@ -1011,8 +1019,13 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       // Only placements the person is part of go. One they only set up for others stays, credited to the family.
       db.prepare('UPDATE placements SET created_by = family_id WHERE created_by = ? AND aupair_id != ? AND family_id != ?').run(u.id, u.id, u.id);
       db.prepare('DELETE FROM placements WHERE aupair_id = ? OR family_id = ?').run(u.id, u.id);
-      // The agency's code stays (its members keep pointing at it), but its space closes.
-      for (const a of spaces) db.prepare('UPDATE ambassadors SET active = 0, user_id = NULL WHERE id = ?').run(a.id);
+      // The agency's code stays (its members keep pointing at it). Another login the agency approved takes it over;
+      // with none, its space closes.
+      for (const a of spaces) {
+        const next = db.prepare("SELECT * FROM partner_logins WHERE ambassador_id = ? AND status = 'active' AND user_id != ? ORDER BY id LIMIT 1").get(a.id, u.id);
+        if (next) { db.prepare('UPDATE ambassadors SET user_id = ? WHERE id = ?').run(next.user_id, a.id); db.prepare('DELETE FROM partner_logins WHERE id = ?').run(next.id); }
+        else db.prepare('UPDATE ambassadors SET active = 0, user_id = NULL WHERE id = ?').run(a.id);
+      }
       // A used early family bonus stays recorded by email, so a new account can't get it again.
       db.prepare('DELETE FROM early_bonus WHERE user_id = ? AND redeemed_at IS NULL').run(u.id);
       db.prepare('DELETE FROM ref_gifts WHERE user_id = ? AND redeemed_at IS NULL').run(u.id);
@@ -1884,6 +1897,8 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
       const u = getUser(Number(s.metadata.user_id));
       if (u) fulfilStripe(u.id, s.id, s.metadata.plan);
     }
+    // Agency plans: Stripe answers right away, and the agency's plan is updated in the background.
+    partners.stripeEvent(event).catch((e) => console.error('Agency billing event failed:', e.message));
     res.json({ received: true });
   };
 
@@ -2697,6 +2712,8 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
     if (next === 'cancelled') claimRematch(p, p.status);
     // The stay has started: whoever an ambassador brought in, on either side, earns them the placement reward.
     if (next === 'active') for (const uid of [p.aupair_id, p.family_id]) addReward(uid, 'placement', AMBASSADOR_REWARDS.placement, `Placement ${p.id}`);
+    // A Closed Loop agency whose pilot is over owes its fee for a stay that starts with one of its families.
+    if (next === 'active') partners.placementStarted(p).catch((e) => console.error('Agency stay fee failed:', e.message));
     // So does a partner agency referral of either side, for the agency's referral fee.
     if (next === 'active') {
       db.prepare(`UPDATE agency_referrals SET status = 'started', started_at = datetime('now')
@@ -2824,7 +2841,7 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
 
   // ---------- an agency's families ----------
   const myAgency = (req) => {
-    const a = req.user.role === 'agency' ? db.prepare("SELECT * FROM ambassadors WHERE user_id = ? AND kind = 'agency' AND active = 1").get(req.user.id) : null;
+    const a = req.user.role === 'agency' ? db.prepare(`SELECT * FROM ambassadors WHERE ${PARTNER_OF} AND kind = 'agency' AND active = 1`).get(req.user.id, req.user.id) : null;
     if (!a) throw forbidden('Only a partner agency account linked to its code can do this.');
     return a;
   };
@@ -2906,6 +2923,28 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
     const a = myAgency(req);
     return { invites: db.prepare(`SELECT i.email, i.name, i.role, i.created_at, i.user_id IS NOT NULL joined FROM agency_family_invites i
       WHERE i.ambassador_id = ? ORDER BY i.created_at DESC, i.id DESC LIMIT 500`).all(a.id).map((i) => ({ ...i, joined: !!i.joined })) };
+  }));
+  // Everyone an agency brought in, in one list: people it invited by email (signed up or not) and people who joined with
+  // its code or links, each with how far they got, so the agency knows whom to follow up with.
+  api.get('/agency/contacts', requireRole('agency'), wrap((req) => {
+    const a = myAgency(req);
+    const invites = db.prepare('SELECT * FROM agency_family_invites WHERE ambassador_id = ? ORDER BY created_at DESC, id DESC LIMIT 1000').all(a.id);
+    const invitedBy = new Map(invites.filter((i) => i.user_id).map((i) => [i.user_id, i]));
+    const members = db.prepare(`SELECT u.*, coalesce(ap.bio, fp.bio) bio FROM users u LEFT JOIN aupair_profiles ap ON ap.user_id = u.id LEFT JOIN family_profiles fp ON fp.user_id = u.id
+      WHERE u.ref_code = ? AND u.role IN ('aupair', 'family') AND u.suspended = 0 AND u.demo = ? ORDER BY u.created_at DESC LIMIT 1000`).all(a.code, a.demo ? 1 : 0);
+    const placed = (id) => !!db.prepare("SELECT 1 FROM placements WHERE (aupair_id = ? OR family_id = ?) AND status IN ('confirmed', 'active', 'completed')").get(id, id);
+    const live = (u) => !!((photosOf(u).length || u.photo_url) && String(u.bio || '').trim());
+    const contacts = [
+      ...members.map((u) => {
+        const i = invitedBy.get(u.id);
+        const status = placed(u.id) ? 'placed' : u.id_verified ? 'verified' : live(u) ? 'live' : u.email_verified ? 'confirmed' : 'signed_up';
+        return { name: u.name, email: u.email, role: u.role, method: i ? 'email' : 'code', date: (i?.created_at || u.created_at), joined: u.created_at, status };
+      }),
+      ...invites.filter((i) => !i.user_id || !members.some((m) => m.id === i.user_id))
+        .map((i) => ({ name: i.name || null, email: i.email, role: i.role, method: 'email', date: i.created_at, joined: null, status: 'invited' })),
+    ].sort((x, y) => String(y.date).localeCompare(String(x.date)));
+    const aupairsLive = contacts.filter((c) => c.role === 'aupair' && ['live', 'verified', 'placed'].includes(c.status)).length;
+    return { goal: AGENCY_AUPAIR_GOAL, aupairs_live: aupairsLive, contacts };
   }));
   // The agency invites one of its families or au pairs by email. They join the agency when they sign up with that email.
   api.post('/agency/family-invites', requireRole('agency'), wrap((req) => {
@@ -3166,11 +3205,18 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
 
   // An ambassador's own numbers, shown in their app.
   api.get('/me/ambassador', requireAuth, wrap(async (req) => {
-    let a = db.prepare('SELECT * FROM ambassadors WHERE user_id = ? AND active = 1').get(req.user.id);
+    let a = partners.partnerOf(req.user.id);
     if (!a) throw notFound();
-    // A partner agency sees how its au pairs are doing, and nothing about rewards.
+    // Back from Stripe's set-up page: see whether their payout account is ready, and pay what's owed if it is.
+    if (a.stripe_account && !a.payouts_ready && await refreshPayoutAccount(a)) {
+      if (a.kind === 'distributor') await payDistributor(a); else await partners.payRewards(a);
+      a = db.prepare('SELECT * FROM ambassadors WHERE id = ?').get(a.id);
+    }
+    const own = partners.ownView(a, req.user);
+    // A partner agency sees how its au pairs are doing, and its rewards only if the admin switched them on for it.
     if (a.kind === 'agency') {
-      return { kind: 'agency', code: a.code, name: a.name, link: referralLink(a), network: agencyNetworkOn(),
+      return { kind: 'agency', code: a.code, name: a.name, link: referralLink(a), links: raceLinks(a), goal: AGENCY_AUPAIR_GOAL, network: agencyNetworkOn(), ...own,
+        ...(own.earns ? { earnings: { this_month: ambassadorStats(a, new Date().toISOString().slice(0, 7)), total: ambassadorStats(a) } } : {}),
         this_month: agencyStats(a, new Date().toISOString().slice(0, 7)), total: agencyStats(a),
         space: { closed_network: !!a.closed_network, mask_contacts: !!a.mask_contacts, covers_pass: !!a.covers_pass, approve_families: !!a.approve_families,
           share_aupairs: !!a.share_aupairs, pilot_until: a.pilot_until ?? null, loop: !!a.closed_network || (!!a.covers_pass && !!a.mask_contacts), aupair_criteria: criteriaOf(a), family_criteria: criteriaOf(a, 'family_criteria'),
@@ -3182,24 +3228,19 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
     }
     // A flyer distributor sees their sessions and pay. Which families joined stays with the admin.
     if (a.kind === 'distributor') {
-      // Back from Stripe's set-up page: see whether their account is ready, and pay them what's owed if it is.
-      if (a.stripe_account && !a.payouts_ready && await refreshPayoutAccount(a)) {
-        await payDistributor(a);
-        a = db.prepare('SELECT * FROM ambassadors WHERE id = ?').get(a.id);
-      }
       return { kind: 'distributor', code: a.code, name: a.name, areas: areasOf(a), payouts: payoutInfo(a),
         rates: { flyer_ore: a.flyer_rate, family_ore: a.family_bonus, bonus_days: a.bonus_days },
         this_month: distributorStats(a, new Date().toISOString().slice(0, 7)), total: distributorStats(a),
         sessions: flyerSessions(a).map(({ id, area, flyers, amount_ore, delivered_on, families, paid_at, status, review_note }) => ({ id, area, flyers, amount_ore, delivered_on, families, paid: !!paid_at,
           status, review_note: status === 'rejected' ? review_note : null })) };
     }
-    return { kind: 'ambassador', code: a.code, name: a.name, link: referralLink(a), rewards: AMBASSADOR_REWARDS,
+    return { kind: 'ambassador', code: a.code, name: a.name, link: referralLink(a), ...own, rewards: AMBASSADOR_REWARDS,
       this_month: ambassadorStats(a, new Date().toISOString().slice(0, 7)), total: ambassadorStats(a), people: ambassadorPeople(a) };
   }));
   // A flyer distributor sends how many flyers they delivered, where and when. It waits for the admin's approval and
   // earns their current rate per flyer once approved.
   const myDistributor = (req) => {
-    const a = db.prepare("SELECT * FROM ambassadors WHERE user_id = ? AND active = 1 AND kind = 'distributor'").get(req.user.id);
+    const a = db.prepare(`SELECT * FROM ambassadors WHERE ${PARTNER_OF} AND active = 1 AND kind = 'distributor'`).get(req.user.id, req.user.id);
     if (!a) throw notFound();
     return a;
   };
@@ -3217,16 +3258,18 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
     res.status(201);
     return { ok: true, id: Number(r.lastInsertRowid) };
   }));
-  // A distributor sets up where their pay goes: Stripe's own page takes their bank details and ID.
+  // A distributor, or an ambassador or agency that earns rewards, sets up where their pay goes: Stripe's own page
+  // takes their bank details and ID.
   api.post('/me/ambassador/payouts', requireAuth, wrap(async (req) => {
-    const a = myDistributor(req);
+    const a = partners.payee(req.user);
     if (!payouts) throw bad('Automatic payouts are not switched on yet.');
     let account = a.stripe_account;
     if (!account) {
-      account = await payouts.createAccount({ email: req.user.email, country: a.country || req.user.country, name: a.name, ambassadorId: a.id });
+      account = await payouts.createAccount({ email: req.user.email, country: a.country || req.user.country, name: a.name, ambassadorId: a.id,
+        what: a.kind === 'distributor' ? 'Flyer delivery' : 'Referrals' });
       db.prepare('UPDATE ambassadors SET stripe_account = ?, payouts_ready = 0 WHERE id = ?').run(account, a.id);
     }
-    const back = `${publicBase()}/#/ambassador`;
+    const back = `${publicBase()}/#/${a.kind === 'agency' ? 'agency' : 'ambassador'}`;
     return { url: await payouts.onboardingLink(account, { refreshUrl: back, returnUrl: back }) };
   }));
   // A count sent by mistake can be taken back while it still waits for approval.
@@ -3551,7 +3594,15 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
     if (kind === 'agency' && userId && db.prepare('SELECT role FROM users WHERE id = ?').get(userId)?.role !== 'agency') {
       throw bad('That email belongs to an au pair or family account. The agency needs its own agency account with another email.');
     }
+    const side = 'works_as' in body ? (['sending', 'host', 'both'].includes(body.works_as) ? body.works_as : null) : a.network_side ?? null;
+    let site = a.website ?? null;
+    if ('website' in body) {
+      site = str(body.website, 200) || null;
+      if (site && !/^https?:\/\//i.test(site)) site = `https://${site}`;
+    }
     return { name, country: text('country', 2)?.toUpperCase() ?? null, contact: text('contact', 200), notes: text('notes', 2000), user_id: userId,
+      contact_name: text('contact_name', 120), phone: text('phone', 40), website: site, network_side: side,
+      earns_rewards: 'earns_rewards' in body ? (body.earns_rewards ? 1 : 0) : Number(a.earns_rewards ?? 0),
       active: 'active' in body ? (body.active ? 1 : 0) : Number(a.active ?? 1), gift_days: giftDays, kind, invite_email: inviteEmail,
       flyer_rate: kr('flyer_rate', 'Pay per flyer'), family_bonus: kr('family_bonus', 'Pay per family'), bonus_days: bonusDays, areas: JSON.stringify(areas),
       ...Object.fromEntries(['closed_network', 'mask_contacts', 'covers_pass', 'approve_families', 'share_aupairs', 'takes_families'].map((k) => [k, k in body ? (body[k] ? 1 : 0) : Number(a[k] ?? 0)])),
@@ -3584,12 +3635,14 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
     if (role === 'ambassador' && kind === 'distributor') notify(userId, 'ambassador', 'Your flyer delivery page is ready. Your sessions and pay show there.', {}, '#/ambassador');
     else if (role === 'ambassador') notify(userId, 'ambassador', 'Your ambassador code {code} is ready. Share it to start earning.', { code }, '#/ambassador');
   };
+  partners.setPartnerLinked(partnerLinked);
   api.get('/admin/ambassadors', requireRole('admin'), wrap((req) => {
     const month = monthParam(req.query.month);
     return { month, rewards: AMBASSADOR_REWARDS,
-      // Agencies and ambassadors that signed up and aren't linked to a code yet: the admin links them by their account email.
-      partner_accounts: db.prepare(`SELECT id, role, name, email, country, created_at FROM users
-        WHERE role IN ('agency', 'ambassador') AND id NOT IN (SELECT user_id FROM ambassadors WHERE user_id IS NOT NULL) ORDER BY created_at DESC`).all(),
+      // Agency and ambassador accounts without a code (from before sign-up made one), each with a suggestion.
+      partner_accounts: partners.waitingAccounts(),
+      // People who asked to sign in to an agency that's already on PairMundo.
+      pending_logins: partners.pendingLogins(),
       ambassadors: db.prepare('SELECT id FROM ambassadors ORDER BY active DESC, created_at DESC, id DESC').all().map((a) => adminAmbassador(a.id, month, false)),
       // Flyer counts distributors sent that wait for the admin's approval, oldest first.
       pending_sessions: db.prepare(`SELECT s.id, s.ambassador_id, a.name, a.code, s.area, s.flyers, s.rate_ore, s.amount_ore, s.delivered_on, s.note, s.created_at
@@ -3598,10 +3651,15 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
   api.post('/admin/ambassadors', requireRole('admin'), wrap((req, res) => {
     const code = referralCode(req.body?.code);
     if (!code) throw bad('A code is 3 to 24 letters, numbers or dashes, like ANACO.');
-    if (db.prepare('SELECT 1 FROM ambassadors WHERE code = ?').get(code)) throw new HttpError(409, 'That code is already taken.');
     const f = ambassadorFields(req.body);
-    const r = db.prepare('INSERT INTO ambassadors (code, name, country, contact, notes, user_id, active, gift_days, kind, invite_email, flyer_rate, family_bonus, bonus_days, areas, closed_network, mask_contacts, covers_pass, approve_families, share_aupairs, pilot_until, takes_families) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(code, f.name, f.country, f.contact, f.notes, f.user_id, f.active, f.gift_days, f.kind, f.invite_email, f.flyer_rate, f.family_bonus, f.bonus_days, f.areas, f.closed_network, f.mask_contacts, f.covers_pass, f.approve_families, f.share_aupairs, f.pilot_until, f.takes_families);
+    // Linking an account that made its own code at sign-up replaces that code, while nobody has used it.
+    if (f.user_id) partners.releaseAutoCode(f.user_id);
+    if (db.prepare('SELECT 1 FROM ambassadors WHERE code = ?').get(code)) throw new HttpError(409, 'That code is already taken.');
+    // Added by the admin, so already reviewed. An ambassador added here signed the agreement on paper.
+    const r = db.prepare(`INSERT INTO ambassadors (code, name, country, contact, notes, user_id, active, gift_days, kind, invite_email, flyer_rate, family_bonus, bonus_days, areas, closed_network, mask_contacts, covers_pass, approve_families, share_aupairs, pilot_until, takes_families,
+        contact_name, phone, website, network_side, earns_rewards, reviewed_at, agreed_at, agreement) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),?,?)`)
+      .run(code, f.name, f.country, f.contact, f.notes, f.user_id, f.active, f.gift_days, f.kind, f.invite_email, f.flyer_rate, f.family_bonus, f.bonus_days, f.areas, f.closed_network, f.mask_contacts, f.covers_pass, f.approve_families, f.share_aupairs, f.pilot_until, f.takes_families,
+        f.contact_name, f.phone, f.website, f.network_side, f.earns_rewards, f.kind === 'ambassador' ? new Date().toISOString().replace('T', ' ').slice(0, 19) : null, f.kind === 'ambassador' ? 'Added by the admin (agreement signed on paper)' : null);
     if (f.user_id) partnerLinked(f.user_id, code);
     if (f.invite_email) sendAmbassadorInvite({ ...f, code });
     res.status(201);
@@ -3612,8 +3670,9 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
   api.post('/admin/ambassadors/:id', requireRole('admin'), wrap((req) => {
     const a = adminAmbassador(req.params.id, null, false);
     const f = ambassadorFields(req.body || {}, a);
-    db.prepare('UPDATE ambassadors SET name = ?, country = ?, contact = ?, notes = ?, user_id = ?, active = ?, gift_days = ?, kind = ?, invite_email = ?, flyer_rate = ?, family_bonus = ?, bonus_days = ?, areas = ?, closed_network = ?, mask_contacts = ?, covers_pass = ?, approve_families = ?, share_aupairs = ?, pilot_until = ?, takes_families = ? WHERE id = ?')
-      .run(f.name, f.country, f.contact, f.notes, f.user_id, f.active, f.gift_days, f.kind, f.invite_email, f.flyer_rate, f.family_bonus, f.bonus_days, f.areas, f.closed_network, f.mask_contacts, f.covers_pass, f.approve_families, f.share_aupairs, f.pilot_until, f.takes_families, a.id);
+    if (f.user_id && f.user_id !== a.user_id) partners.releaseAutoCode(f.user_id);
+    db.prepare('UPDATE ambassadors SET name = ?, country = ?, contact = ?, notes = ?, user_id = ?, active = ?, gift_days = ?, kind = ?, invite_email = ?, flyer_rate = ?, family_bonus = ?, bonus_days = ?, areas = ?, closed_network = ?, mask_contacts = ?, covers_pass = ?, approve_families = ?, share_aupairs = ?, pilot_until = ?, takes_families = ?, contact_name = ?, phone = ?, website = ?, network_side = ?, earns_rewards = ? WHERE id = ?')
+      .run(f.name, f.country, f.contact, f.notes, f.user_id, f.active, f.gift_days, f.kind, f.invite_email, f.flyer_rate, f.family_bonus, f.bonus_days, f.areas, f.closed_network, f.mask_contacts, f.covers_pass, f.approve_families, f.share_aupairs, f.pilot_until, f.takes_families, f.contact_name, f.phone, f.website, f.network_side, f.earns_rewards, a.id);
     if (f.user_id && f.user_id !== a.user_id) partnerLinked(f.user_id, a.code);
     // Saving the form again doesn't re-send; a new email (or ?resend=1) does.
     if (f.invite_email && (f.invite_email !== a.invite_email || req.query.resend)) sendAmbassadorInvite({ ...f, code: a.code });
@@ -3627,7 +3686,7 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
     const mark = (table, when, w = '') => db.prepare(`UPDATE ${table} SET paid_at = datetime('now') WHERE ambassador_id = ? AND paid_at IS NULL${w}${month ? ` AND ${when} <= ?` : ''}`).run(a.id, ...m).changes;
     const owedBefore = a.kind === 'distributor' ? distributorStats(a).owed_ore : 0;
     // Counts still waiting for approval (or turned down) aren't paid with the rest.
-    const marked = mark('referral_rewards', "strftime('%Y-%m', created_at)") + mark('flyer_sessions', 'substr(delivered_on, 1, 7)', " AND status = 'approved' AND payout_id IS NULL") + mark('flyer_bonuses', "strftime('%Y-%m', joined_at)", ' AND payout_id IS NULL');
+    const marked = mark('referral_rewards', "strftime('%Y-%m', created_at)", ' AND payout_id IS NULL') + mark('flyer_sessions', 'substr(delivered_on, 1, 7)', " AND status = 'approved' AND payout_id IS NULL") + mark('flyer_bonuses', "strftime('%Y-%m', joined_at)", ' AND payout_id IS NULL');
     const out = adminAmbassador(a.id);
     // A distributor hears that their pay went out, with how much.
     const paidOre = owedBefore - (a.kind === 'distributor' ? out.stats.owed_ore : 0);

@@ -732,22 +732,36 @@ views.claim = async ([token]) => {
 // ---------- partner agencies ----------
 // Agencies get their own account: no profile, nobody sees it, and once PairMundo links it to the agency's code it
 // shows how the agency's au pairs are doing.
+const WORKS_AS = () => ({ sending: tr('We send au pairs abroad'), host: tr('We find host families'), both: tr('Both') });
+const worksAsPick = (current = '') => `<div class="field"><label>${tr('Your agency…')}</label>
+  ${Object.entries(WORKS_AS()).map(([k, v]) => `<label class="check"><input type="radio" name="works_as" value="${k}" required ${current === k ? 'checked' : ''}> ${v}</label>`).join('')}</div>`;
 views['agency-signup'] = (_, query) => {
   if (me) return go('#/');
+  // One short form: the agency gets its code and page the moment it's sent. Everything else can wait for the agency page.
   render(`<div class="card" style="max-width:480px;margin:32px auto"><h1>${tr('Create an agency account')}</h1>
-    <p class="muted">${tr('For au pair agencies that work with PairMundo. Your au pairs join with your agency code, and this account shows you how they are doing. It is free.')}</p>
+    <p class="muted">${tr('Free for au pair agencies. You get your agency code straight away: your au pairs and families join with it, and your page shows how they are doing.')}</p>
     <form id="f">
-      <div class="field"><label>${tr('Agency name')}</label><input name="name" required></div>
-      <div class="form-grid"><div class="field"><label>${tr('Country')}</label><select name="country" required>${options(COUNTRIES, '', tr('Choose…'))}</select></div>
-      <div class="field"><label>${tr('City')}</label><input name="city"></div></div>
+      <div class="field"><label>${tr('Agency name')}</label><input name="name" required autocomplete="organization"></div>
+      <div class="field"><label>${tr('Country')}</label><select name="country" required>${options(COUNTRIES, '', tr('Choose…'))}</select></div>
+      ${worksAsPick()}
       <div class="field"><label>${tr('Work email')}</label><input name="email" type="email" required autocomplete="email" value="${esc(query.get('email') || '')}"></div>
       <div class="field"><label>${tr('Password')}</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
-      <div id="err"></div><button class="btn" style="width:100%">${tr('Create agency account')}</button>
+      <details ${query.get('join') ? 'open' : ''}><summary class="small">${tr('Is your agency already on PairMundo? Join its account')}</summary>
+        <div class="field" style="margin-top:8px"><label>${tr('Your agency\'s code')}</label><input name="join_code" autocapitalize="characters" value="${esc(query.get('join') || '')}" placeholder="SUNRISE">
+        <p class="muted small">${tr('Your agency\'s account approves you, and you both see the same agency page.')}</p></div></details>
+      <div id="err"></div><button class="btn" style="width:100%;margin-top:10px">${tr('Create agency account')}</button>
       <p class="muted small" style="text-align:center">${tr('By creating an account you agree to the {terms} and the {privacy}.', { terms: `<a href="/terms" target="_blank">${tr('Terms of Use')}</a>`, privacy: `<a href="/privacy" target="_blank">${tr('Privacy Policy')}</a>` })}</p></form></div>`);
-  document.getElementById('f').onsubmit = async (e) => {
+  const f = document.getElementById('f');
+  // Joining an existing agency doesn't need the side it works on: that's the agency's.
+  f.join_code.oninput = () => f.querySelectorAll('[name=works_as]').forEach((r) => { r.required = !f.join_code.value.trim(); });
+  f.onsubmit = async (e) => {
     e.preventDefault();
-    try { await api('/auth/register', { method: 'POST', body: { ...formData(e.target), role: 'agency' } }); await refreshMe(); toast(tr('Welcome! Check your email for your code.')); go('#/verify'); }
-    catch (err) { errBox(err); }
+    try {
+      const r = await api('/auth/register', { method: 'POST', body: { ...formData(e.target), role: 'agency' } });
+      await refreshMe();
+      toast(r.partner?.code ? tr('Your agency code {code} is ready.', { code: r.partner.code }) : tr('Welcome! Check your email for your code.'));
+      go('#/agency');
+    } catch (err) { errBox(err); }
   };
 };
 
@@ -755,24 +769,56 @@ views.agency = async () => {
   if (me.user.role !== 'agency') return go('#/');
   const amb = me.ambassador ? await api('/me/ambassador').catch(() => null) : null;
   if (!amb) {
-    return render(`<h1>${tr('Your agency')}</h1><div id="guideSlot"></div><div class="card"><h2>${tr('Thanks for joining, {name}', { name: esc(me.user.name) })}</h2>
-      <p>${tr("We're setting up your agency code. Once it's ready, it shows here with a link to share with your au pairs, and you can follow how many join.")}</p>
+    const p = me.partner_pending;
+    render(`<h1>${tr('Your agency')}</h1><div id="guideSlot"></div><div class="card"><h2>${tr('Thanks for joining, {name}', { name: esc(me.user.name) })}</h2>
+      ${p ? `<p>${tr('{agency} is already on PairMundo, so we asked its account to let you sign in to it too. You will see its page here as soon as it approves you.', { agency: `<strong>${esc(p.agency)}</strong>` })}</p>
+        <details><summary>${tr('Not the same agency? Get your own code')}</summary>
+          <form id="sepForm" style="margin-top:8px">${worksAsPick()}<div id="err"></div><button class="btn sm">${tr('Get our own code')}</button></form></details>`
+    : `<p>${tr('Your agency page is being set up. If this takes more than a minute, write to hello@pairmundo.com.')}</p>`}
       ${me.user.email_verified ? '' : `<p><a class="chip warn" href="#/verify">${tr('Not confirmed yet. Click to enter your code.')}</a></p>`}</div>`);
+    const sep = document.getElementById('sepForm');
+    if (sep) sep.onsubmit = async (e) => {
+      e.preventDefault();
+      try { const r = await api('/me/partner/separate', { method: 'POST', body: formData(e.target) }); await refreshMe(); toast(tr('Your agency code {code} is ready.', { code: r.code })); views.agency(); }
+      catch (err) { errBox(err); }
+    };
+    return;
+  }
+  // Back from Stripe's checkout for the Closed Loop plan.
+  const paid = new URLSearchParams(location.hash.split('?')[1] || '').get('billing');
+  if (paid) {
+    try { Object.assign(amb, await api(`/me/agency/billing/${encodeURIComponent(paid)}`, { method: 'POST' })); toast(tr('Thank you! Your plan is set up.')); } catch { /* the webhook catches up */ }
+    history.replaceState(null, '', '#/agency');
   }
   render(`<h1>${tr('{agency} on PairMundo', { agency: esc(amb.name) })}</h1><div id="guideSlot"></div>
+    ${amb.details && !amb.details.works_as ? `<form class="card" id="worksForm"><h2>${tr('One quick question')}</h2><p>${tr('So we can introduce you to the right partners and families:')}</p>${worksAsPick()}<button class="btn sm">${tr('Save')}</button></form>` : ''}
+    ${(amb.logins || []).some((l) => l.status === 'pending') && amb.owner ? `<div class="card"><h2>🔑 ${tr('Someone asked to sign in to your agency')}</h2>
+      ${amb.logins.filter((l) => l.status === 'pending').map((l) => `<p>${esc(l.name)} <span class="muted">(${esc(l.email)})</span><br>
+        <button class="btn sm" data-plogin="${l.id}" data-d="approve">${tr('Approve')}</button> <button class="btn ghost sm" data-plogin="${l.id}" data-d="decline">${tr('Decline')}</button></p>`).join('')}
+      <p class="muted small">${tr('Approve only people who work at your agency. They see and run this page like you.')}</p></div>` : ''}
     ${amb.race ? raceCard(amb) : ''}
-    <div class="card"><h2>${tr('Your agency code')}: <code>${esc(amb.code)}</code></h2>
-      <p>${tr('Your au pairs type this code when they create their free account, or use your link. Families then see "Prepared & approved by {agency}" on their profiles.', { agency: esc(amb.name) })}</p>
-      <div class="row"><input id="ambLink" readonly value="${esc(amb.link)}" style="flex:1"><button class="btn sm" id="ambCopy">${tr('Copy link')}</button></div></div>
-    <div class="card"><h2>${tr('Your au pairs')}</h2>
-      <table><tr><th></th><th>${tr('Joined this month')}</th><th>${tr('All time')}</th></tr>
-      ${[[tr('Au pairs who joined'), 'aupairs'], [tr('Profiles families can see'), 'profiles'], [tr('ID verified'), 'verified'], [tr('Placements agreed'), 'placements']]
-    .map(([label, k]) => `<tr><td>${label}</td><td>${amb.this_month[k]}</td><td>${amb.total[k]}</td></tr>`).join('')}</table>
-      <p class="muted small">${tr('Au pairs count here when they sign up with your code or link, or add your code later in their account. A profile shows to families once it has a photo and an About me.')}</p></div>
+    <div class="card" id="inviteCard"><h2>${tr('Invite families and au pairs')}</h2>
+      <div id="goalBar"></div>
+      <div class="form-grid" style="align-items:start">
+        <form id="famInvite"><h3>✉️ ${tr('Invite through PairMundo')}</h3>
+          <p class="muted small">${tr('We email them a link to create a free account. When they sign up with that email, they join {agency}.', { agency: esc(amb.name) })}</p>
+          <div class="field"><label>${tr('Who are you inviting?')}</label><select name="role"><option value="aupair">${tr('An au pair')}</option><option value="family">${tr('A host family')}</option></select></div>
+          <div class="field"><label>${tr('Email')}</label><input name="email" type="email" required></div>
+          <div class="field"><label>${tr('Name (optional)')}</label><input name="name" maxlength="120"></div>
+          <div class="field"><label>${tr('Your message (optional)')}</label><textarea name="message" rows="2" maxlength="1000"></textarea></div>
+          <div id="famInviteErr"></div><button class="btn sm">${tr('Send invitation')}</button></form>
+        <div><h3>🔗 ${tr('Or share your links')}</h3>
+          <p class="muted small">${tr('Post them in your groups, emails or WhatsApp. Your code {code} is filled in, so whoever signs up joins {agency}, and families see "Prepared & approved by {agency}" on your au pairs\' profiles.', { code: `<code>${esc(amb.code)}</code>`, agency: esc(amb.name) })}</p>
+          ${[['linkAupair', tr('For au pairs'), amb.links?.aupair], ['linkFamily', tr('For host families'), amb.links?.family]].map(([id, label, v]) => `<div class="field"><label for="${id}">${label}</label>
+            <div class="row"><input id="${id}" readonly value="${esc(v || amb.link)}" style="flex:1"><button class="btn sm" data-copylink="${id}">${tr('Copy')}</button></div></div>`).join('')}
+          <p class="muted small">${tr('Signing up in the app instead? They type your code {code}.', { code: `<strong>${esc(amb.code)}</strong>` })}</p></div></div></div>
+    <div class="card"><h2>${tr('Track invitations and sign-ups')}</h2>
+      <p class="muted small">${tr('Everyone you invited and everyone who joined with your code or links, with how far they got. Follow up with those who are stuck.')}</p>
+      <div id="agencyContacts"><p class="muted">${tr('Loading…')}</p></div></div>
     <div class="card" id="agencyMeetups"><h2>☕ ${tr('Meetups for your au pairs')}</h2><p class="muted">${tr('Loading…')}</p></div>
     ${amb.network ? `<div class="card"><h2>🤝 ${tr('Partner agencies')}</h2><p>${tr('Find agencies to work with, like a sending agency for your families or a host agency for your au pairs. Partners share their spaces, and you can show memberships like IAPA.')}</p>
       <a class="btn sm" href="#/network">${tr('Open partner agencies')}</a></div>` : ''}
-    ${amb.space ? `<div class="card"><h2>${amb.space.loop ? `🔒 ${tr('Your Closed Loop')}` : tr('Your agency space')}</h2>
+    ${amb.space ? `<details class="card"><summary><strong>${amb.space.loop ? `🔒 ${tr('Your Closed Loop')}` : `⚙️ ${tr('Who sees whom')}`}</strong> <span class="muted small">${tr('Which au pairs your families see, and who sees your au pairs')}</span></summary>
       ${amb.space.loop ? `<p>${amb.space.pilot_until && amb.space.pilot_until >= new Date().toISOString().slice(0, 10)
     ? tr('Free pilot until {date}. After that: €129 a month (€97 in your first year as a founding partner) and €75 per au pair who starts with one of your families.', { date: esc(new Date(`${amb.space.pilot_until}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })) })
     : tr('€129 a month (€97 in your first year as a founding partner) and €75 per au pair who starts with one of your families.')}</p>` : ''}
@@ -783,7 +829,7 @@ views.agency = async () => {
       : amb.space.family_criteria ? tr('Your au pairs are shown to your families, and to families on PairMundo who fit your criteria.') : tr('Your au pairs are shown to every family on PairMundo, labelled "Prepared & approved by {agency}".', { agency: esc(amb.name) })],
     [amb.space.mask_contacts, tr('Contact details are hidden in chats until a placement is confirmed.')],
     [amb.space.covers_pass, tr("Your families don't pay PairMundo for the Family Pass.")], [amb.space.approve_families, tr('You approve each family before they see your au pairs.')]].map(([on, label]) => `<li>${on ? '✓' : '–'} ${label}</li>`).join('')}</ul>
-      <p class="muted small">${tr('Choose who sees whom below. To change the rest, email PairMundo.')}</p></div>
+      <p class="muted small">${tr('Choose who sees whom below. To change the rest, email PairMundo.')}</p>
     ${(() => {
     const c = amb.space.aupair_criteria || {};
     const mode = c.only_own ? 'own' : amb.space.aupair_criteria ? 'some' : 'all';
@@ -794,6 +840,7 @@ views.agency = async () => {
       <form id="critForm"><label class="check"><input type="radio" name="mode" value="all" ${mode === 'all' ? 'checked' : ''}> ${tr('Every au pair on PairMundo')}</label>
         <label class="check"><input type="radio" name="mode" value="some" ${mode === 'some' ? 'checked' : ''}> ${tr('Only au pairs who fit these criteria')}</label>
         <label class="check"><input type="radio" name="mode" value="own" ${mode === 'own' ? 'checked' : ''}> ${tr('Only our own au pairs')}</label>
+        <div class="critFields">
         <div class="field"><label>${tr('Nationalities (none selected = any)')}</label><select name="nationalities" multiple size="6">${Object.entries(COUNTRIES).sort((x, y) => tr(x[1]).localeCompare(tr(y[1])))
     .map(([k, v]) => `<option value="${k}" ${(c.nationalities || []).includes(k) ? 'selected' : ''}>${esc(tr(v))}</option>`).join('')}</select></div>
         <div class="form-grid"><div class="field"><label>${tr('Minimum age')}</label><input name="min_age" type="number" min="17" max="40" value="${c.min_age ?? ''}"></div>
@@ -802,7 +849,7 @@ views.agency = async () => {
         <div class="field"><label>${tr('Years of childcare experience, at least')}</label><input name="min_childcare_years" type="number" min="0" max="20" step="0.5" value="${c.min_childcare_years ?? ''}"></div>
         <label class="check"><input type="checkbox" name="verified" ${c.verified ? 'checked' : ''}> ${tr('ID verified only')}</label>
         <label class="check"><input type="checkbox" name="drivers_license" ${c.drivers_license ? 'checked' : ''}> ${tr("Driver's licence")}</label>
-        <div id="critErr"></div><button class="btn sm">${tr('Save')}</button></form></div>`;
+        </div><div id="critErr"></div><button class="btn sm">${tr('Save')}</button></form></div>`;
   })()}
     ${(() => {
     const c = amb.space.family_criteria || {};
@@ -812,28 +859,29 @@ views.agency = async () => {
       <form id="famCritForm"><label class="check"><input type="radio" name="mode" value="all" ${mode === 'all' ? 'checked' : ''}> ${tr('Every family on PairMundo')}</label>
         <label class="check"><input type="radio" name="mode" value="some" ${mode === 'some' ? 'checked' : ''}> ${tr('Only families who fit these criteria')}</label>
         <label class="check"><input type="radio" name="mode" value="own" ${mode === 'own' ? 'checked' : ''}> ${tr('Only our own families')}</label>
+        <div class="critFields">
         <div class="field"><label>${tr('Host countries (none selected = any)')}</label><select name="countries" multiple size="6">${Object.entries(COUNTRIES).sort((x, y) => tr(x[1]).localeCompare(tr(y[1])))
     .map(([k, v]) => `<option value="${k}" ${(c.countries || []).includes(k) ? 'selected' : ''}>${esc(tr(v))}</option>`).join('')}</select></div>
         <div class="field"><label>${tr('Weekly hours, at most')}</label><input name="max_weekly_hours" type="number" min="10" max="60" value="${c.max_weekly_hours ?? ''}"></div>
         <label class="check"><input type="checkbox" name="verified" ${c.verified ? 'checked' : ''}> ${tr('ID verified families only')}</label>
         <label class="check"><input type="checkbox" name="private_room" ${c.private_room ? 'checked' : ''}> ${tr('Private room for the au pair')}</label>
         <label class="check"><input type="checkbox" name="non_smoking" ${c.non_smoking ? 'checked' : ''}> ${tr('Non-smoking home')}</label>
-        <div id="famCritErr"></div><button class="btn sm">${tr('Save')}</button></form></div>`;
+        </div><div id="famCritErr"></div><button class="btn sm">${tr('Save')}</button></form></div></details>`;
   })()}
-    <div class="card"><h2>${tr('Invite families and au pairs')}</h2>
-      <p class="muted small">${tr('We email them a link to create a free account. When they sign up with that email, they join {agency}.', { agency: esc(amb.name) })}</p>
-      <form id="famInvite"><div class="field"><label>${tr('Who are you inviting?')}</label><select name="role"><option value="family">${tr('A host family')}</option><option value="aupair">${tr('An au pair')}</option></select></div>
-        <div class="form-grid"><div class="field"><label>${tr('Email')}</label><input name="email" type="email" required></div>
-        <div class="field"><label>${tr('Name (optional)')}</label><input name="name" maxlength="120"></div></div>
-        <div class="field"><label>${tr('Your message (optional)')}</label><textarea name="message" rows="2" maxlength="1000"></textarea></div>
-        <div id="famInviteErr"></div><button class="btn sm">${tr('Send invitation')}</button></form>
-      <div id="famInvites"></div></div>
     <div class="card"><h2>${tr('Your families')}</h2><div id="agencyFamilies"><p class="muted">${tr('Loading…')}</p></div></div>
     <div class="card"><h2>${tr('Introduction log')}</h2><p class="muted small">${tr('When one of your families and one of your au pairs first matched. Keep it as a record for your family contracts.')}</p>
       ${amb.introductions.length ? `<div class="table-wrap"><table><tr><th>${tr('When')}</th><th>${tr('Family')}</th><th>${tr('Au pair')}</th>${amb.introductions.some((i) => i.partner_name) ? `<th>${tr('With partner')}</th>` : ''}</tr>
       ${amb.introductions.map((i) => `<tr><td>${esc(i.created_at.slice(0, 16))}</td><td>${esc(i.family_name)}</td><td>${esc(i.aupair_name)}</td>${amb.introductions.some((x) => x.partner_name) ? `<td>${esc(i.partner_name || '')}</td>` : ''}</tr>`).join('')}</table></div>` : `<p class="muted">${tr('No matches yet.')}</p>`}</div>
     ${amb.flags.length ? `<div class="card"><h2>${tr('Flagged')}</h2><table>${amb.flags.map((f) => `<tr><td>${esc(f.created_at.slice(0, 16))}</td><td>${esc(f.user_name)}</td><td>${tr('Tried to share contact details before a confirmed placement. They were hidden.')}</td></tr>`).join('')}</table></div>` : ''}` : ''}`);
-  if (amb.space) { loadAgencyFamilies(); loadFamilyInvites(); }
+  if (amb.space) loadAgencyFamilies();
+  loadAgencyContacts();
+  document.querySelectorAll('[data-copylink]').forEach((b) => { b.onclick = async () => {
+    const input = document.getElementById(b.dataset.copylink);
+    try { await navigator.clipboard.writeText(input.value); } catch { input.select(); document.execCommand('copy'); }
+    toast(tr('Link copied'));
+  }; });
+  document.getElementById('app').insertAdjacentHTML('beforeend', agencyBillingCard(amb.billing, amb.owner) + partnerDetailsCard(amb) + agencyLoginsCard(amb));
+  wirePartnerPage(amb, () => views.agency());
   agencyMeetups(amb);
   const crit = document.getElementById('critForm');
   if (crit) crit.onsubmit = async (e) => {
@@ -859,7 +907,7 @@ views.agency = async () => {
     e.preventDefault();
     try {
       const r = await api('/agency/family-invites', { method: 'POST', body: formData(e.target) });
-      toast(r.already ? tr('Already invited') : tr('Invitation sent')); e.target.reset(); document.getElementById('famInviteErr').innerHTML = ''; loadFamilyInvites();
+      toast(r.already ? tr('Already invited') : tr('Invitation sent')); e.target.reset(); document.getElementById('famInviteErr').innerHTML = ''; loadAgencyContacts();
     } catch (err) { document.getElementById('famInviteErr').innerHTML = `<div class="alert error">${esc(err.message)}</div>`; }
   };
   document.querySelectorAll('.race [data-copy]').forEach((b) => { b.onclick = async () => {
@@ -876,10 +924,13 @@ views.agency = async () => {
     form.scrollIntoView({ behavior: 'smooth', block: 'center' });
     form.email.focus();
   };
-  document.getElementById('ambCopy').onclick = async () => {
-    try { await navigator.clipboard.writeText(amb.link); } catch { document.getElementById('ambLink').select(); document.execCommand('copy'); }
-    toast(tr('Link copied'));
-  };
+  // The criteria only count with "Only ... who fit these criteria", so they show only then.
+  for (const form of [crit, famCrit].filter(Boolean)) {
+    const box = form.querySelector('.critFields');
+    const sync = () => { if (box) box.hidden = form.mode.value !== 'some'; };
+    form.querySelectorAll('input[name=mode]').forEach((r) => { r.onchange = sync; });
+    sync();
+  }
 };
 
 // ---------- meetups (Nearby) ----------
@@ -1506,12 +1557,20 @@ const FAMILY_STAGE_LABELS = () => ({ enquiry: tr('New enquiry'), approved: tr('A
   placed: tr('Placed'), finished: tr('Finished'), not_going: tr('Not going ahead') });
 
 // The families and au pairs the agency invited by email, and whether each has joined.
-async function loadFamilyInvites() {
-  const box = document.getElementById('famInvites'); if (!box) return;
-  const { invites } = await api('/agency/family-invites');
-  box.innerHTML = invites.length ? `<div class="table-wrap"><table><tr><th>${tr('Invited')}</th><th></th><th>${tr('Sent')}</th><th>${tr('Status')}</th></tr>
-    ${invites.map((i) => `<tr><td>${esc(i.name || '')}${i.name ? '<br>' : ''}<span class="muted small">${esc(i.email)}</span></td><td>${i.role === 'aupair' ? tr('Au pair') : tr('Family')}</td><td>${esc(i.created_at.slice(0, 10))}</td>
-      <td>${i.joined ? `✓ ${tr('Joined')}` : tr('Not joined yet')}</td></tr>`).join('')}</table></div>` : '';
+/** One list of everyone the agency brought in, with a bar towards its au pair goal. */
+async function loadAgencyContacts() {
+  const box = document.getElementById('agencyContacts'); if (!box) return;
+  const { goal, aupairs_live: n, contacts } = await api('/agency/contacts');
+  const bar = document.getElementById('goalBar');
+  if (bar) bar.innerHTML = `<div class="spread small"><strong>${trn(n, '{n} au pair live', '{n} au pairs live')} / ${goal}</strong><span class="muted">${n >= goal ? `🎉 ${tr('Goal reached!')}` : tr('Aim: {goal} au pairs families can see', { goal })}</span></div>
+    <div style="height:10px;border-radius:6px;background:var(--line,#e3e6f0);overflow:hidden;margin:6px 0 14px"><i style="display:block;height:100%;width:${Math.min(100, Math.round((n / goal) * 100))}%;background:var(--brand,#4f46e5)"></i></div>`;
+  const label = { invited: tr('Invited, not signed up yet'), signed_up: tr('Signed up, email not confirmed'), confirmed: tr('Needs a photo and About me'), live: tr('Profile live'), verified: tr('Profile live, ID verified'), placed: tr('Placed') };
+  const chip = { invited: '', signed_up: 'warn', confirmed: 'warn', live: 'ok', verified: 'ok', placed: 'ok' };
+  box.innerHTML = contacts.length ? `<div class="table-wrap"><table><tr><th>${tr('Person')}</th><th>${tr('Type')}</th><th>${tr('How')}</th><th>${tr('Date')}</th><th>${tr('Status')}</th></tr>
+    ${contacts.map((c) => `<tr><td>${esc(c.name || '')}${c.name ? '<br>' : ''}<span class="muted small">${esc(c.email)}</span></td><td>${c.role === 'aupair' ? tr('Au pair') : tr('Family')}</td>
+      <td class="small">${c.method === 'email' ? tr('Email invite') : tr('Code or link')}</td><td class="small">${esc(String(c.date).slice(0, 10))}</td>
+      <td><span class="chip ${chip[c.status]}">${label[c.status]}</span></td></tr>`).join('')}</table></div>`
+    : `<p class="muted">${tr('Nobody yet. Send your first invitation above, or share your links.')}</p>`;
 }
 
 // The agency's families, each with a stage, whether the agency's fee is paid, and a note only the agency sees.
@@ -1666,12 +1725,18 @@ views['ambassador-signup'] = (_, query) => {
       <div class="field"><label>${tr('City')}</label><input name="city"></div></div>
       <div class="field"><label>${tr('Email')}</label><input name="email" type="email" required autocomplete="email" value="${esc(query.get('email') || '')}"></div>
       <div class="field"><label>${tr('Password')}</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
-      <div id="err"></div><button class="btn" style="width:100%">${flyers ? tr('Create account') : tr('Create ambassador account')}</button>
+      ${flyers ? '' : `<label class="check" style="align-items:flex-start"><input type="checkbox" name="agree" value="1" required style="margin-top:4px"> <span>${tr('I have read and accept the {agreement}. I earn rewards as an independent contractor.', { agreement: `<a href="/ambassador-agreement" target="_blank">${tr('ambassador agreement')}</a>` })}</span></label>`}
+      <div id="err"></div><button class="btn" style="width:100%;margin-top:10px">${flyers ? tr('Create account') : tr('Create ambassador account')}</button>
       <p class="muted small" style="text-align:center">${tr('By creating an account you agree to the {terms} and the {privacy}.', { terms: `<a href="/terms" target="_blank">${tr('Terms of Use')}</a>`, privacy: `<a href="/privacy" target="_blank">${tr('Privacy Policy')}</a>` })}</p></form>
     <p class="small" style="text-align:center;margin-top:12px">${tr('Are you an au pair or a host family?')} <a href="#/register">${tr('Create your account')}</a></p></div>`);
   document.getElementById('f').onsubmit = async (e) => {
     e.preventDefault();
-    try { await api('/auth/register', { method: 'POST', body: { ...formData(e.target), role: 'ambassador', source: adSource() } }); await refreshMe(); toast(tr('Welcome! Check your email for your code.')); go('#/verify'); }
+    try {
+      const r = await api('/auth/register', { method: 'POST', body: { ...formData(e.target), agree: !!e.target.agree?.checked, role: 'ambassador', source: adSource() } });
+      await refreshMe();
+      toast(r.partner?.code ? tr('Your ambassador code {code} is ready.', { code: r.partner.code }) : tr('Welcome! Check your email for your code.'));
+      go(r.partner?.code ? '#/ambassador' : '#/verify');
+    }
     catch (err) { errBox(err); }
   };
 };
@@ -1688,8 +1753,9 @@ views.ambassador = async () => {
     render(`<h1>${tr('Your flyer deliveries')}</h1>${distributorCard(amb)}`);
     return wireDistributor();
   }
-  render(`<h1>${tr('Your ambassador code')}</h1>${ambassadorCard(amb)}`);
+  render(`<h1>${tr('Your ambassador code')}</h1>${agreementCard(amb)}${ambassadorCard(amb)}${amb.earns ? payoutCard(amb.payouts, true) : ''}${partnerDetailsCard(amb)}`);
   wireCopy(amb.link);
+  wirePartnerPage(amb, () => views.ambassador());
 };
 
 // Flyer distributors are paid in Swedish kronor; amounts come in öre.
@@ -1723,10 +1789,10 @@ function distributorCard(d) {
     || `<tr><td colspan="4" class="muted">${tr('No deliveries yet. Send your first count above.')}</td></tr>`}</table></div>`;
 }
 /** Automatic payouts: set up once on Stripe's page, then approved pay goes to their bank by itself. */
-const payoutCard = (p) => (!p?.enabled ? ''
-  : p.ready ? `<div class="card"><p>✓ ${tr('Payouts are set up. Your pay goes to your bank account automatically once a count is approved.')}</p></div>`
+const payoutCard = (p, rewards = false) => (!p?.enabled ? ''
+  : p.ready ? `<div class="card"><p>✓ ${rewards ? tr('Payouts are set up. Each month, what you earned the month before goes to your bank account automatically.') : tr('Payouts are set up. Your pay goes to your bank account automatically once a count is approved.')}</p></div>`
     : `<div class="card"><h3>💸 ${p.started ? tr('Finish setting up your payouts') : tr('Get paid automatically')}</h3>
-    <p>${tr('Add your bank details once on our payment partner Stripe\'s secure page. After that, your pay is sent to your bank automatically each time a count is approved.')}</p>
+    <p>${rewards ? tr('Add your bank details once on our payment partner Stripe\'s secure page. After that, what you earn each month is sent to your bank automatically early the next month.') : tr('Add your bank details once on our payment partner Stripe\'s secure page. After that, your pay is sent to your bank automatically each time a count is approved.')}</p>
     <button class="btn" id="setupPayouts">${p.started ? tr('Continue setup') : tr('Set up payouts')}</button></div>`);
 /** Where a delivery is: waiting for approval (and can be taken back), turned down with the reason, owed, or paid. */
 const distributorStatus = (s) => (s.status === 'pending' ? `<span class="chip">${tr('Waiting for approval')}</span> <button class="btn ghost sm" data-withdraw="${s.id}">${tr('Take back')}</button>`
@@ -1787,6 +1853,80 @@ function wireCopy(link) {
     try { await navigator.clipboard.writeText(link); } catch { document.getElementById('ambLink').select(); document.execCommand('copy'); }
     toast(tr('Link copied'));
   };
+}
+
+/** The ambassador agreement, accepted with a click and their full name, before rewards count. */
+const agreementCard = (amb) => (!amb.agreement || amb.agreement.accepted_at ? ''
+  : `<form class="card" id="agreeForm"><h2>✍️ ${tr('One step before you earn')}</h2>
+    <p>${tr('Read the {agreement} and accept it. Rewards count from the moment you accept.', { agreement: `<a href="${esc(amb.agreement.url)}" target="_blank">${tr('ambassador agreement')}</a>` })}</p>
+    <div class="field"><label>${tr('Your full name')}</label><input name="name" required value="${esc(me.user.name)}"></div>
+    <label class="check"><input type="checkbox" name="agree" value="1" required> ${tr('I have read and accept the ambassador agreement.')}</label>
+    <div id="err"></div><button class="btn sm" style="margin-top:8px">${tr('Accept and start earning')}</button></form>`);
+/** What the partner can change about itself, folded away: contact person, phone, website, countries, a few words. */
+function partnerDetailsCard(amb) {
+  const d = amb.details;
+  if (!d) return '';
+  const agency = amb.kind === 'agency';
+  return `<details class="card" id="detailsCard"><summary><strong>${agency ? tr('Agency details') : tr('Your details')}</strong> <span class="muted small">${tr('Optional. Helps families, au pairs and partner agencies trust you.')}</span></summary>
+    <form id="detailsForm" style="margin-top:10px">
+      ${agency ? worksAsPick(d.works_as || '') : ''}
+      <div class="form-grid"><div class="field"><label>${tr('Contact person')}</label><input name="contact_name" value="${esc(d.contact_name || '')}" autocomplete="name"></div>
+        <div class="field"><label>${tr('Phone (with country code)')}</label><input name="phone" value="${esc(d.phone || '')}" autocomplete="tel" placeholder="+34 600 000 000"></div></div>
+      <div class="form-grid"><div class="field"><label>${tr('Website')}</label><input name="website" value="${esc(d.website || '')}" placeholder="youragency.com"></div>
+        <div class="field"><label>${tr('Country')}</label><select name="country">${options(COUNTRIES, d.country || '', tr('Choose…'))}</select></div></div>
+      ${agency ? `<div class="field"><label>${tr('Countries you work with')}</label><select name="countries" multiple size="5">${Object.entries(COUNTRIES).sort((x, y) => tr(x[1]).localeCompare(tr(y[1])))
+    .map(([k, v]) => `<option value="${k}" ${(d.countries || []).includes(k) ? 'selected' : ''}>${esc(tr(v))}</option>`).join('')}</select></div>
+      <div class="field"><label>${tr('A few words about your agency')}</label><textarea name="about" rows="3" maxlength="600">${esc(d.about || '')}</textarea></div>` : ''}
+      <div id="detailsErr"></div><button class="btn sm">${tr('Save')}</button></form></details>`;
+}
+/** The other people who sign in to this agency, which the main account can remove. */
+const agencyLoginsCard = (amb) => (!amb.owner || !(amb.logins || []).some((l) => l.status === 'active') ? ''
+  : `<div class="card"><h3>${tr('Who else signs in to your agency')}</h3><table>${amb.logins.filter((l) => l.status === 'active').map((l) => `<tr><td>${esc(l.name)} <span class="muted small">${esc(l.email)}</span></td>
+    <td><button class="btn ghost sm" data-plogin="${l.id}" data-d="remove">${tr('Remove')}</button></td></tr>`).join('')}</table>
+    <p class="muted small">${tr('Colleagues join by choosing "Is your agency already on PairMundo?" when they sign up, with your code {code}.', { code: esc(amb.code) })}</p></div>`);
+/** The Closed Loop plan: free during the pilot, then a monthly subscription the agency starts on Stripe's page. */
+function agencyBillingCard(b, owner) {
+  if (!b?.needed) return '';
+  const eur = (c) => `€${(c / 100).toFixed(0)}`;
+  const price = b.founding ? tr('{price} a month for your first 12 months as a founding partner, then {full}', { price: eur(b.plan.founding_monthly), full: eur(b.plan.monthly) }) : tr('{price} a month', { price: eur(b.plan.monthly) });
+  return `<div class="card"><h2>💳 ${tr('Your Closed Loop plan')}</h2>
+    <p>${price}, ${tr('plus {fee} for each au pair who starts with one of your families.', { fee: eur(b.plan.per_start) })}</p>
+    ${b.subscribed ? `<p>✓ ${b.status === 'trialing' ? tr('Your card is saved. Your free pilot runs until {date}, and the first payment comes after it.', { date: esc(fmtDate(b.pilot_until)) })
+      : b.status === 'past_due' ? `<span class="chip warn">${tr('Your last payment didn\'t go through. Update your card.')}</span>` : tr('Your plan is active.')}</p>`
+    : `<p>${b.in_pilot ? tr('Your free pilot runs until {date}. Add your card now so nothing stops when it ends. You pay nothing before then.', { date: esc(fmtDate(b.pilot_until)) }) : tr('Set up your plan to keep your Closed Loop running.')}</p>`}
+    ${!b.enabled ? `<p class="muted small">${tr('Card payments for agencies are coming soon. PairMundo will send you an invoice meanwhile.')}</p>`
+    : !owner ? `<p class="muted small">${tr('Your agency\'s main account manages billing.')}</p>`
+      : `<div class="row">${b.subscribed ? '' : `<button class="btn sm" id="planStart">${tr('Set up payment')}</button>`}${b.can_manage ? `<button class="btn ghost sm" id="planManage">${tr('Manage billing and invoices')}</button>` : ''}</div>`}
+    ${b.charges?.length ? `<details><summary class="small">${tr('Stay fees')}</summary><table>${b.charges.map((c) => `<tr><td>${fmtDate(c.created_at)}</td><td>${esc(c.description || '')}</td><td>${eur(c.amount_cents)}</td></tr>`).join('')}</table></details>` : ''}</div>`;
+}
+/** Wires the agreement, details, logins and billing parts of an agency's or ambassador's page. */
+function wirePartnerPage(amb, reload) {
+  const $ = (id) => document.getElementById(id);
+  if ($('agreeForm')) $('agreeForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('/me/partner/agree', { method: 'POST', body: { name: e.target.name.value, agree: e.target.agree.checked } }); toast(tr('Thank you! Your rewards count from now on.')); reload(); } catch (err) { errBox(err); }
+  };
+  const saveDetails = async (form) => {
+    const body = formData(form);
+    if (form.countries) body.countries = [...form.countries.selectedOptions].map((o) => o.value);
+    await api('/me/partner', { method: 'PUT', body });
+  };
+  if ($('detailsForm')) $('detailsForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await saveDetails(e.target); toast(tr('Saved')); reload(); } catch (err) { $('detailsErr').innerHTML = `<div class="alert error">${esc(err.message)}</div>`; }
+  };
+  if ($('worksForm')) $('worksForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('/me/partner', { method: 'PUT', body: formData(e.target) }); toast(tr('Saved')); reload(); } catch (err) { toast(err.message); }
+  };
+  document.querySelectorAll('[data-plogin]').forEach((b) => { b.onclick = async () => {
+    if (b.dataset.d === 'remove' && !confirm(tr('Remove this login? They can no longer see your agency page.'))) return;
+    try { await api(`/me/partner/logins/${b.dataset.plogin}`, { method: 'POST', body: { decision: b.dataset.d } }); reload(); } catch (err) { toast(err.message); }
+  }; });
+  const go2 = (btn, path) => { if (btn) btn.onclick = async () => { btn.disabled = true; try { location.href = (await api(path, { method: 'POST' })).url; } catch (err) { toast(err.message); btn.disabled = false; } }; };
+  go2($('planStart'), '/me/agency/billing');
+  go2($('planManage'), '/me/agency/billing-portal');
+  go2($('setupPayouts'), '/me/ambassador/payouts');
 }
 
 views.forgot = () => {
@@ -3315,7 +3455,7 @@ function wireReviews(ambId, reload, only = null) {
 }
 const kindChip = (a) => `${({ agency: '<span class="chip">Agency</span>', distributor: '<span class="chip">Flyer distributor</span>' })[a.kind] || ''}${a.demo ? ' <span class="chip">Demo</span>' : ''}`;
 /** Shows the flyer pay fields only when the type is flyer distributor. */
-const spaceFields = (form) => ({ ...Object.fromEntries(['closed_network', 'mask_contacts', 'covers_pass', 'approve_families', 'share_aupairs', 'takes_families'].map((k) => [k, form[k].checked])), pilot_until: form.pilot_until.value });
+const spaceFields = (form) => ({ ...Object.fromEntries(['closed_network', 'mask_contacts', 'covers_pass', 'approve_families', 'share_aupairs', 'takes_families', 'earns_rewards'].map((k) => [k, form[k].checked])), pilot_until: form.pilot_until.value });
 function wireKind(form) {
   const sync = () => { form.querySelector('.distOnly').hidden = form.kind.value !== 'distributor'; form.querySelector('.agencyOnly').hidden = form.kind.value !== 'agency'; };
   form.kind.onchange = sync;
@@ -3397,6 +3537,43 @@ async function adminMessages(head, qs) {
   };
   if ($('msgResume')) $('msgResume').onclick = async () => { try { const r = await api('/admin/messages/resume', { method: 'POST' }); toast(`Emailing ${r.pending} more`); } catch (e) { toast(e.message); } };
 }
+/** Self sign-up, extra logins, the agreement, reward payouts and Closed Loop billing, on one agency's or ambassador's admin page. */
+function partnerAdminCard(a) {
+  const b = a.billing;
+  return `<div class="card"><h3>Account</h3>
+    <p>${a.self_signup ? `Signed up by themselves on ${fmtDate(a.created_at)}. ${a.reviewed_at ? `✓ Reviewed ${fmtDate(a.reviewed_at)}.` : '<span class="chip ok">New</span> <button class="btn sm" id="markReviewed">Mark reviewed</button>'}` : 'Added by the admin.'}
+      To stop the code working, untick Active under Details.</p>
+    ${a.kind === 'ambassador' ? `<p>Ambassador agreement: ${a.agreed_at ? `✓ ${esc(a.agreement || 'accepted')} (${fmtDate(a.agreed_at)})` : '<span class="chip warn">Not accepted yet</span>: they earn nothing until they accept it on their page.'}</p>` : ''}
+    ${a.logins?.length ? `<h4>Other logins</h4><table>${a.logins.map((l) => `<tr><td>${esc(l.name)} <span class="muted small">${esc(l.email)}</span></td><td>${l.status === 'active' ? 'Active' : '<span class="chip">Asked to join</span>'}</td>
+      <td>${l.status === 'pending' ? `<button class="btn sm" data-alogin="${l.id}" data-d="approve">Approve</button> <button class="btn ghost sm" data-alogin="${l.id}" data-d="decline">Decline</button>` : `<button class="btn ghost sm" data-alogin="${l.id}" data-d="remove">Remove</button>`}</td></tr>`).join('')}</table>` : ''}
+    ${a.earns ? `<h4>Reward payouts</h4><p class="small">${a.stripe_account ? (a.payouts_ready ? '✓ Their Stripe account is ready. Last month\'s rewards go out automatically each month.' : 'They started setting up their Stripe account.') : 'No payout account yet. They set it up from their page; until then, pay them yourself and use Mark as paid.'}</p>
+      ${a.payouts_ready && a.stats.owed_cents > 0 ? `<button class="btn sm" id="payRewards">Pay everything owed now (${usd(a.stats.owed_cents)})</button>` : ''}
+      ${a.reward_payouts?.length ? `<table>${a.reward_payouts.map((p) => `<tr><td>${fmtTime(p.created_at)}</td><td>${usd(p.amount_cents)}${p.currency !== 'usd' ? ` → ${(p.amount_sent / 100).toFixed(2)} ${esc(p.currency.toUpperCase())}` : ''}</td>
+        <td>${p.status === 'paid' ? '✓ Sent' : p.status === 'failed' ? `<span class="chip warn">Failed</span> <span class="muted small">${esc(p.error || '')}</span>` : 'Sending…'}</td></tr>`).join('')}</table>` : ''}` : ''}
+    ${b?.needed ? `<h4>Closed Loop billing</h4><p class="small">${b.subscribed ? `Stripe subscription: <strong>${esc(b.status)}</strong>${b.subscription ? ` <span class="muted">${esc(b.subscription)}</span>` : ''}` : b.in_pilot ? `Free pilot until ${fmtDate(b.pilot_until)}. They can already add their card; the first charge comes after the pilot.` : '<span class="chip warn">No plan set up</span> They set it up from their agency page.'}
+      ${b.enabled ? '' : ' (Card billing is off: set AGENCY_BILLING=stripe, see DEPLOY.md.)'}</p>
+      ${a.charges?.length ? `<table><tr><th>When</th><th>Stay fee</th><th>Status</th><th></th></tr>${a.charges.map((c) => `<tr><td>${fmtTime(c.created_at)}</td><td>€${(c.amount_cents / 100).toFixed(0)} <span class="muted small">${esc(c.description || '')}</span></td>
+        <td>${c.status === 'billed' ? '✓ On their next invoice' : c.status === 'waived' ? 'Waived' : c.status === 'failed' ? `<span class="chip warn">Failed</span> ${esc(c.error || '')}` : 'Waits for their billing'}</td>
+        <td>${['pending', 'failed'].includes(c.status) ? `<button class="btn ghost sm" data-waive="${c.id}">Waive</button>` : ''}</td></tr>`).join('')}</table>` : ''}` : ''}</div>`;
+}
+function wirePartnerAdmin(a, reload) {
+  const $rev = document.getElementById('markReviewed');
+  if ($rev) $rev.onclick = async () => { try { await api(`/admin/ambassadors/${a.id}/reviewed`, { method: 'POST' }); toast('Marked reviewed'); reload(); } catch (err) { toast(err.message); } };
+  document.querySelectorAll('[data-alogin]').forEach((b) => { b.onclick = async () => {
+    try { await api(`/admin/partner-logins/${b.dataset.alogin}`, { method: 'POST', body: { decision: b.dataset.d } }); toast('Done'); reload(); } catch (err) { toast(err.message); }
+  }; });
+  document.querySelectorAll('[data-waive]').forEach((b) => { b.onclick = async () => {
+    if (!confirm('Waive this stay fee? It won\'t be billed.')) return;
+    try { await api(`/admin/agency-charges/${b.dataset.waive}/waive`, { method: 'POST' }); toast('Waived'); reload(); } catch (err) { toast(err.message); }
+  }; });
+  const $pay = document.getElementById('payRewards');
+  if ($pay) $pay.onclick = async () => {
+    if (!confirm(`Send ${a.name} ${usd(a.stats.owed_cents)} now?`)) return;
+    $pay.disabled = true;
+    try { const r = await api(`/admin/ambassadors/${a.id}/reward-payout`, { method: 'POST' }); toast(r.payout.status === 'paid' ? 'Sent' : `Failed: ${r.payout.error}`); reload(); }
+    catch (err) { toast(err.message); $pay.disabled = false; }
+  };
+}
 async function adminAmbassadors(head, id, qs) {
   const month = qs?.get('month') || new Date().toISOString().slice(0, 7);
   const role = (r) => (r === 'aupair' ? 'Au pair' : 'Family');
@@ -3421,11 +3598,17 @@ async function adminAmbassadors(head, id, qs) {
       <label class="check"><input type="checkbox" name="approve_families" ${a.approve_families ? 'checked' : ''}> The agency approves each family before they see any au pairs</label>
       <label class="check"><input type="checkbox" name="share_aupairs" ${a.share_aupairs ? 'checked' : ''}> Closed Loop: still show the agency's au pairs to every family on PairMundo (its families stay closed)</label>
       <label class="check"><input type="checkbox" name="takes_families" ${a.takes_families ? 'checked' : ''}> Takes new families: families in its country can ask PairMundo to introduce them (needs a linked agency account)</label>
-      <div class="field"><label>Closed Loop free pilot ends (then €129 a month, €97 in year one)</label><input name="pilot_until" type="date" value="${esc(a.pilot_until || '')}"></div></fieldset>
+      <div class="field"><label>Closed Loop free pilot ends (then €129 a month, €97 in year one)</label><input name="pilot_until" type="date" value="${esc(a.pilot_until || '')}"></div>
+      <div class="field"><label>Works as</label><select name="works_as">${options({ sending: 'Sends au pairs', host: 'Hosts families', both: 'Both ways' }, a.network_side || '', 'Not set')}</select></div>
+      <label class="check"><input type="checkbox" name="earns_rewards" ${a.earns_rewards ? 'checked' : ''}> Earns ambassador rewards for its au pairs and families (off for agencies unless you agreed otherwise)</label></fieldset>
     <div class="form-grid"><div class="field"><label>Name</label><input name="name" required value="${esc(a.name)}"></div>
       <div class="field"><label>Country</label><select name="country">${options(COUNTRIES, a.country || '', '—')}</select></div></div>
-    <div class="form-grid"><div class="field"><label>Phone or email (only you see this)</label><input name="contact" value="${esc(a.contact)}"></div>
-      <div class="field"><label>Their PairMundo account email (lets them see their numbers; no account yet? We email them an invite)</label><input name="account_email" type="email" value="${esc(a.account_email)}">
+    <div class="form-grid"><div class="field"><label>Contact person</label><input name="contact_name" value="${esc(a.contact_name)}"></div>
+      <div class="field"><label>Phone</label><input name="phone" value="${esc(a.phone)}"></div></div>
+    <div class="form-grid"><div class="field"><label>Website</label><input name="website" value="${esc(a.website)}"></div>
+      <div class="field"><label>Email for you to reach them (only you see this)</label><input name="contact" value="${esc(a.contact)}"></div></div>
+    <div class="form-grid">
+      <div class="field" style="grid-column:1/-1"><label>Their PairMundo account email (lets them see their numbers; no account yet? We email them an invite)</label><input name="account_email" type="email" value="${esc(a.account_email)}">
         ${a.invite_email ? `<p class="small muted">✉️ Invite sent. It links when they sign up and confirm this email. <a href="#" id="resendInvite">Send it again</a></p>` : a.user_id ? '<p class="small muted">✓ Linked to their account.</p>' : ''}</div></div>
     <div class="form-grid"><div class="field"><label>Notes</label><input name="notes" value="${esc(a.notes)}"></div>
       <div class="field"><label>Gift days for families (free Family Pass days for families who sign up with this code; 0 = none)</label><input name="gift_days" type="number" min="0" max="365" step="1" value="${Number(a.gift_days) || 0}"></div></div>`;
@@ -3437,6 +3620,7 @@ async function adminAmbassadors(head, id, qs) {
         ${a.gift_days ? `<p>🎁 Families who sign up with this code get ${a.gift_days} free days, unless they have the early family bonus: <strong>${a.gifts.saved}</strong> saved, <strong>${a.gifts.redeemed}</strong> used.</p>` : ''}
         <div class="table-wrap"><table><tr><th>${esc(month)}</th>${statHead}</tr><tr><td></td>${statCells(a.stats, a)}</tr></table></div>
         <form id="paid" class="row" style="margin-top:12px"><span>Paid them? Mark everything earned up to the end of</span><input type="month" name="month" value="${esc(month)}" style="width:auto"><button class="btn sm">Mark as paid</button></form></div>
+      ${partnerAdminCard(a)}
       <form class="card" id="ambEdit"><h3>Details</h3>${fields(a)}
         <label class="check"><input type="checkbox" name="active" ${a.active ? 'checked' : ''}> Active (the code works and earns rewards)</label>
         <button class="btn sm" style="margin-top:10px">Save</button></form>
@@ -3510,6 +3694,7 @@ async function adminAmbassadors(head, id, qs) {
       try { await api(`/admin/ambassadors/${a.id}/sessions/${b.dataset.delSession}`, { method: 'DELETE' }); toast('Removed'); views.admin(['ambassadors', a.id], qs); }
       catch (err) { toast(err.message); }
     }; });
+    wirePartnerAdmin(a, () => views.admin(['ambassadors', a.id], qs));
     wireKind(document.getElementById('ambEdit'));
     document.getElementById('ambEdit').onsubmit = async (e) => {
       e.preventDefault();
@@ -3525,7 +3710,7 @@ async function adminAmbassadors(head, id, qs) {
     };
     return;
   }
-  const { ambassadors, rewards, partner_accounts: waiting, pending_sessions: pending = [] } = await api(`/admin/ambassadors?month=${month}`);
+  const { ambassadors, rewards, partner_accounts: waiting, pending_logins: logins = [], pending_sessions: pending = [] } = await api(`/admin/ambassadors?month=${month}`);
   const upd = await api('/admin/agency-update').catch(() => null);
   const race = await api('/admin/agency-race').catch(() => null);
   const nudge = await api('/admin/agency-nudge').catch(() => null);
@@ -3539,13 +3724,24 @@ async function adminAmbassadors(head, id, qs) {
       ${pending.map((s) => `<tr><td><a href="#/admin/ambassadors/${s.ambassador_id}">${esc(s.name)}</a></td><td>${fmtDate(s.delivered_on)}</td><td>${esc(areaName(s.area))}${s.note ? ` <span class="muted small">${esc(s.note)}</span>` : ''}</td>
         <td>${s.flyers}</td><td>${kr(s.amount_ore)}</td><td>${fmtTime(s.created_at)}</td><td>${reviewControls(s)}</td></tr>`).join('')}</table></div>` : ''}
     <div class="card table-wrap"><table><tr><th>Ambassador</th>${statHead}</tr>
-      ${ambassadors.map((a) => `<tr><td><a href="#/admin/ambassadors/${a.id}"><strong>${esc(a.name)}</strong></a> ${kindChip(a)} ${a.active ? '' : '<span class="chip warn">Paused</span>'}
+      ${ambassadors.map((a) => `<tr><td><a href="#/admin/ambassadors/${a.id}"><strong>${esc(a.name)}</strong></a> ${kindChip(a)} ${a.active ? '' : '<span class="chip warn">Paused</span>'}${a.self_signup && !a.reviewed_at ? ' <span class="chip ok">New: review</span>' : ''}
         <div class="muted small"><code>${esc(a.code)}</code>${a.country ? ` · ${cname(a.country)}` : ''}${a.gift_days ? ` · 🎁 ${a.gift_days} gift days` : ''}</div></td>${statCells(a.stats, a)}</tr>`).join('')
       || '<tr><td colspan="9" class="muted">No ambassadors yet. Add the first one below.</td></tr>'}</table></div>
-    ${waiting.length ? `<div class="card table-wrap"><h3>Agency and ambassador accounts waiting for a code</h3>
-      <p class="muted small">Add the agency or ambassador below (or open an existing one) and put this email in "Their PairMundo account email". They then see their code and numbers when they sign in. Ambassadors earn from the code once it is linked, so have them sign the ambassador agreement first.</p>
-      <table><tr><th>Name</th><th>Account email</th><th>Country</th><th>Signed up</th></tr>
-      ${waiting.map((u) => `<tr><td>${esc(u.name)} <span class="chip">${u.role === 'agency' ? 'Agency' : 'Ambassador'}</span></td><td>${esc(u.email)}</td><td>${cname(u.country) || '—'}</td><td>${fmtTime(u.created_at)}</td></tr>`).join('')}</table></div>` : ''}
+    ${logins.length ? `<div class="card table-wrap"><h3>🔑 Asked to sign in to an agency already on PairMundo (${logins.length})</h3>
+      <p class="muted small">Someone signed up, typed an agency's code or looked like an agency that's already here, so they asked to join it instead of getting a second code. The agency's own account can approve it from its page; you can too. An agency with no account of its own (<span class="chip">no account</span>) waits for you, and approving makes this its main account.</p>
+      <table><tr><th>Who</th><th>Wants to join</th><th>Why</th><th>Asked</th><th></th></tr>
+      ${logins.map((l) => `<tr><td>${esc(l.name)}<div class="muted small">${esc(l.email)}</div></td><td><a href="#/admin/ambassadors/${l.ambassador_id}">${esc(l.agency)}</a> <code>${esc(l.code)}</code>${l.has_owner ? '' : ' <span class="chip">no account</span>'}</td>
+        <td class="small">${l.why === 'typed' ? 'Typed its code' : 'Same name, website or email domain'}</td><td>${fmtTime(l.created_at)}</td>
+        <td><button class="btn sm" data-login="${l.id}" data-d="approve">Approve</button> <button class="btn ghost sm" data-login="${l.id}" data-d="decline">Decline</button></td></tr>`).join('')}</table></div>` : ''}
+    ${waiting.length ? `<div class="card table-wrap"><h3>Accounts from before self sign-up, still without a code (${waiting.length})</h3>
+      <p class="muted small">New agencies and ambassadors get their code the moment they sign up. These signed up before that. Press <strong>Settle all as suggested</strong>, or pick per account. Ambassadors still accept the agreement on their page before they earn.</p>
+      <table><tr><th>Name</th><th>Account email</th><th>Country</th><th>Signed up</th><th>Suggested</th><th></th></tr>
+      ${waiting.map((u) => `<tr><td>${esc(u.name)} <span class="chip">${u.role === 'agency' ? 'Agency' : 'Ambassador'}</span></td><td>${esc(u.email)}</td><td>${cname(u.country) || '—'}</td><td>${fmtTime(u.created_at)}</td>
+        <td class="small">${u.suggestion === 'waiting' ? `Waiting to join ${esc(u.pending_join.agency)} (see above)` : u.suggestion === 'code' ? `Own code <code>${esc(u.new_code)}</code>` : `Join ${esc(u.suggestion.agency)} <code>${esc(u.suggestion.code)}</code> as another login`}</td>
+        <td class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost sm" data-settle="${u.id}" data-action="code">Own code</button>
+          ${u.role === 'agency' ? `<select data-join-pick="${u.id}" style="width:auto"><option value="">Add to agency…</option>${ambassadors.filter((x) => x.kind === 'agency').map((x) => `<option value="${x.id}" ${u.suggestion?.join === x.id ? 'selected' : ''}>${esc(x.name)} (${esc(x.code)})</option>`).join('')}</select>
+          <button class="btn ghost sm" data-settle="${u.id}" data-action="join">Add</button>` : ''}</td></tr>`).join('')}</table>
+      <button class="btn sm" id="settleAll" style="margin-top:10px">Settle all as suggested</button></div>` : ''}
     ${upd?.recipients.length ? `<div class="card"><h3>Agency update email (November 2026)</h3>
       <p class="muted small">Tells each agency what's new on its agency page. Each agency gets it once. Agencies without an email are skipped.</p>
       <div class="table-wrap"><table><tr><th>Agency</th><th>Goes to</th></tr>${upd.recipients.map((r) => `<tr><td>${esc(r.name)} <code>${esc(r.code)}</code></td><td>${r.to ? esc(r.to) : '<span class="muted">No email, skipped</span>'}</td></tr>`).join('')}</table></div>
@@ -3579,6 +3775,20 @@ async function adminAmbassadors(head, id, qs) {
       <div class="field"><label>Referral code (letters, numbers and dashes; it can't change later)</label><input name="code" required placeholder="ANA-CO" autocapitalize="characters"></div>
       ${fields(qs?.get('new') ? { kind: qs.get('new'), name: qs.get('name'), country: qs.get('country'), account_email: qs.get('email') } : {})}<button class="btn sm">Add</button></form>`);
   wireKind(document.getElementById('ambNew'));
+  const reload = () => views.admin(['ambassadors'], qs);
+  document.querySelectorAll('[data-login]').forEach((b) => { b.onclick = async () => {
+    try { await api(`/admin/partner-logins/${b.dataset.login}`, { method: 'POST', body: { decision: b.dataset.d } }); toast(b.dataset.d === 'approve' ? 'Approved' : 'Declined'); reload(); } catch (err) { toast(err.message); }
+  }; });
+  document.querySelectorAll('[data-settle]').forEach((b) => { b.onclick = async () => {
+    const join = b.dataset.action === 'join' ? document.querySelector(`[data-join-pick="${b.dataset.settle}"]`).value : null;
+    if (b.dataset.action === 'join' && !join) return toast('Choose the agency first');
+    try { const r = await api(`/admin/partner-accounts/${b.dataset.settle}`, { method: 'POST', body: { action: b.dataset.action, ambassador_id: join } }); toast(r.code ? `Code ${r.code} made` : `Added to ${r.joined}`); reload(); } catch (err) { toast(err.message); }
+  }; });
+  const $settle = document.getElementById('settleAll');
+  if ($settle) $settle.onclick = async () => {
+    if (!confirm('Give each waiting account its suggested code, or add it to the agency it matches? Each one is told in the app.')) return;
+    try { const r = await api('/admin/partner-accounts', { method: 'POST' }); toast(`${r.done.length} settled`); reload(); } catch (err) { toast(err.message); }
+  };
   // Preview and send the upload offer to one agency, from PairMundo, with the words editable and the preview live.
   document.querySelectorAll('[data-nudge]').forEach((b) => { b.onclick = () => {
     const r = nudge.short.find((x) => String(x.id) === b.dataset.nudge);

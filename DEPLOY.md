@@ -78,6 +78,33 @@ Flyer distributors send their delivery count from their pay page. It reaches you
 
 Each distributor then gets a **Set up payouts** button on their pay page. It opens Stripe's page, where they enter their bank details and ID. From then on, whatever is approved goes out right away: after you approve a count, when their account becomes ready, and every hour (which also picks up family bonuses). Stripe pays it into their bank on its usual schedule. If a transfer fails, for example because the balance is short, you get a notification. It is tried again every hour, and the distributor's page has a **Pay now** button you can use.
 
+## Agencies and ambassadors sign themselves up
+
+Nothing waits for you any more. An agency signs up at pairmundo.com/#/agency-signup with its name, country, which side it works on (sends au pairs, finds host families, or both), email and password, and gets its code and agency page the moment it's sent. An ambassador signs up at pairmundo.com/#/ambassador-signup and ticks the click-through [ambassador agreement](server/public/ambassador-agreement.html); their code works at once and earns from the moment they accept. Everything else (contact person, phone, website, the countries they work with) they can add on their own page.
+
+- **Review:** you get a notification for each new sign-up. In Admin → Agencies & ambassadors it shows as **New: review**. Open it to mark it reviewed, change anything, or untick Active to stop the code.
+- **A second login for the same agency** (say, YAIJ signing up again with another Gmail address): sign-up spots a matching name, website or work email domain, or a code they typed, and asks the agency's own account to approve the new login instead of making a second code. You can approve or decline it too. Someone who's a different agency gets their own code from their page.
+- **Accounts from before this change** are listed under "Accounts from before self sign-up". Press **Settle all as suggested**, or pick per account.
+- Agencies never earn ambassador rewards unless you tick "Earns ambassador rewards" on that agency.
+
+## Ambassador reward payouts
+
+Ambassadors who accepted the agreement get a **Set up payouts** button on their page, opening Stripe's own page for their bank details and ID (Stripe Connect, the same setup as flyer payouts below). Early each month, what they earned the months before is sent to them automatically; you can also press **Pay everything owed now** on their admin page. To switch it on:
+
+1. Finish the Stripe Connect platform setup (Stripe → Connect, Express accounts).
+2. In Render → Environment, set `PARTNER_PAYOUTS` to `stripe` (this also switches on flyer payouts; the older `FLYER_PAYOUTS=stripe` still works).
+3. Rewards are counted in US dollars and sent in US dollars by default, so the Stripe balance needs US dollars. To pay from a kronor balance instead, set `REWARD_PAYOUT_CURRENCY` to `sek` and `REWARD_USD_RATE` to the kronor per dollar you want to use, like `10.5`. Update the rate now and then.
+
+Until then, pay ambassadors yourself from the payout sheet and press **Mark as paid**, as before.
+
+## Agency billing (Closed Loop)
+
+Agencies with a Closed Loop see their plan on their agency page: free during their pilot, then €129 a month (€97 for the first 12 months for agencies that joined by `AGENCY_FOUNDING_UNTIL`, default 2026-12-31), plus €75 for each au pair who starts with one of their families. **Set up payment** opens Stripe Checkout; a pilot still running becomes a free trial, so the card is only charged once the pilot ends. **Manage billing and invoices** opens Stripe's billing portal. Stay fees go onto the agency's next invoice by themselves, and you can waive one on the agency's admin page.
+
+1. In Render → Environment, set `AGENCY_BILLING` to `stripe` (uses the same `STRIPE_SECRET_KEY`).
+2. In Stripe → Settings → Billing → Customer portal, save the portal settings once (allow updating the card, seeing invoices and cancelling).
+3. Add the events `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted` to the Stripe webhook at `https://pairmundo.com/api/stripe/webhook`.
+
 ## Family Pass
 
 Families pay once for messaging and seeing who liked them: €39 for 1 month (30 days) or €79 for 3 months (90 days). Au pairs stay free. Two switches in Render → Environment:

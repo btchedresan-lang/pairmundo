@@ -83,7 +83,7 @@ export function mountNearby(api, deps) {
   const areaOf = (userId) => db.prepare('SELECT * FROM nearby_settings WHERE user_id = ?').get(userId) ?? null;
   const settingsView = (n) => n && ({ city: n.city, country: n.country, approximate: hasPoint(n), visible: !!n.visible, families_can_find: !!n.families_can_find });
   /** Agency a user's account runs, if any. */
-  const myAgency = (u) => (u.role === 'agency' ? db.prepare("SELECT * FROM ambassadors WHERE user_id = ? AND kind = 'agency' AND active = 1").get(u.id) ?? null : null);
+  const myAgency = (u) => (u.role === 'agency' ? db.prepare("SELECT * FROM ambassadors WHERE (user_id = ? OR id IN (SELECT ambassador_id FROM partner_logins WHERE user_id = ? AND status = 'active')) AND kind = 'agency' AND active = 1").get(u.id, u.id) ?? null : null);
 
   // ---------- your Nearby settings ----------
   api.put('/me/nearby', member, wrap((req) => {
