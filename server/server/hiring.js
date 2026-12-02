@@ -7,50 +7,59 @@ import { withMedia } from './mailer.js';
 /** Open roles, shown at pairmundo.com/#/careers and #/jobs/<slug>. Set open to false to stop new applications.
  *  apply: 'full' (default: CV, screening questions, test task, interview), 'short' (contact details and the job's own
  *  questions) or 'signup' (no application: the page links to signup_url). pay is private: never sent to the public page.
- *  Every role belongs to one of our markets: country is where applicants must live, region how the page names it.
+ *  Every role belongs to one of our markets: country (or a list in countries) is where applicants must live, region
+ *  how the page names it.
  *  A role open in several cities lists them in locations instead, and applicants pick one. */
+/** Europe for remote roles: the EU, the EEA, Switzerland and the UK. */
+const EUROPE = ['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'IS', 'LI', 'NO', 'CH', 'GB'];
+
 export const JOBS = {
-  'partnerships-onboarding-manager': {
+  // Revenue is families buying the Family Pass, so this role is measured on paid families. It started as a
+  // Philippines-only agency partnerships role (old slug in JOB_ALIASES); agency outreach is now its secondary part.
+  'family-growth-lead': {
     open: true,
-    country: 'PH', region: 'the Philippines',
-    title: 'Partnerships Manager',
-    meta: 'Remote from the Philippines · Part-time (20 hours a week) · Base + commission',
-    about: 'PairMundo is an app where au pairs and host families find each other, with ID checks and two-way reviews. We work with au pair agencies worldwide: sending agencies list their au pairs for free, and host agencies get referrals when families want full service. We are a small, early-stage US company.',
-    role: 'You run our agency partnerships end to end, in every country: finding agencies, emailing them, booking calls, onboarding the ones who say yes, and then managing those partners so they stay active and keep sending au pairs and families our way. You work in our own partnerships system, which shows your follow-ups each day and tracks your commission.',
+    countries: EUROPE, region: 'Europe',
+    title: 'Family Growth Lead',
+    meta: 'Remote from Europe · Part-time (20 hours a week) · Base + commission on every paying family',
+    about: 'PairMundo is an app where au pairs and host families find each other, with ID checks and two-way reviews. Families pay for a Family Pass to message matches and propose a placement; au pairs never pay. We launched in Sweden in November 2026 and are a small, early-stage US company.',
+    role: 'You bring us paying host families. Most of the work is remote B2B in English: companies that offer childcare or au pairs as an employee benefit, relocation and expat firms, and international schools, who pass PairMundo on to the families they look after. You also reach families directly in our host markets, starting with Sweden, and keep our au pair agencies sending au pairs. You are measured on one number: new paying families each month.',
     tasks: [
-      'Research au pair agencies and sponsors worldwide and add them to our pipeline',
-      'Send personalised email campaigns and follow-ups from ready-made templates',
-      'Answer replies within a day, handle objections and book 15-minute calls',
-      'Run intro calls, or brief our co-founder before larger ones',
-      'Onboard new partners: agreement, one-pager, agency code, and their first au pair profiles',
-      'Manage partners after they join: monthly check-ins, help with their au pairs\' profiles and questions, fixing what gets in the way, and asking for introductions to other agencies',
-      'Spot partners who have gone quiet and bring them back',
-      'Send a short Friday report',
+      'Find companies whose people need childcare: employers who hire from abroad, relocation and expat firms, and international schools, starting in Sweden and then other European host countries such as Spain',
+      'Email them, follow up, book 15-minute calls and run them in English',
+      'Set each partner up with their own code (it gives their families free Family Pass days and tracks who joins) and the materials to share it',
+      'Check that each partner\'s families sign up and buy a pass, and fix what gets in the way',
+      'Reach host families directly where it works: expat and parents\' groups, school newsletters and local events',
+      'Keep our au pair agencies active, so families always have au pairs to choose from (a smaller part of the role)',
+      'Send a short Friday report: new paying families, placements started, and your pipeline',
     ],
     needs: [
-      '2+ years in B2B email outreach, lead generation, appointment setting or partnerships',
-      'Excellent written and spoken English',
+      '2+ years in B2B sales, partnerships, business development or account management',
+      'Excellent written and spoken English. Swedish, Spanish or another European language is a plus',
       'Comfortable with spreadsheets, CRMs, mail-merge tools and video calls',
-      'Available 4 hours a day, Monday to Friday. Most of the work (research, emails, follow-ups) is done on your own schedule; you are online for replies and calls 2 hours a day, between 15:00 and 17:00 Central European Time (10 PM to midnight in Manila)',
-      'Reliable internet and power backup',
-      'A plus: Spanish, or experience in education, travel, recruitment or the au pair industry',
+      'About 20 hours a week, Monday to Friday, mostly on your own schedule. You are online for replies and calls 2 hours a day between 15:00 and 17:00 Central European Time',
+      'You live in Europe and can invoice us as a freelancer or through your own company',
+      'A plus: experience in HR, relocation, education, childcare or the au pair industry',
     ],
-    // Shown on the public page. The numbers below are for the Philippines only, so they stay
-    // private: the admin sees them on each applicant and shares the range for the applicant's country.
+    hours_label: 'I can work about 20 hours a week, Monday to Friday, and be online 15:00 to 17:00 Central European Time',
+    years_label: 'Years of B2B sales, partnerships or business development',
+    campaign_question: 'Tell us about a time you brought in customers or partners: who you reached out to, how many, what came of it, and what you changed to do better.',
+    objection_by: 'An HR manager',
+    // Shown on the public page. The amounts stay private: the admin sees them on each applicant.
     pay_public: [
-      'A monthly base, plus uncapped commission on every partner you sign and activate, and a share of the revenue they bring in',
-      'We share the pay range for your country once you apply. Independent contractor, fully remote, with a path to full time',
+      'A monthly base, plus uncapped commission on every family you bring in who buys a Family Pass, and a bonus each time one of their au pairs starts',
+      'We share the amounts once you apply. Freelance contract, fully remote, with a path to full time',
     ],
     pay: [
       'Base: US$400 to US$500 a month, depending on experience',
-      'Commission: US$40 per signed partner, US$80 per activated partner, 7% revenue share on partners you sign (first 12 months), and a US$150 quarterly bonus for 12+ activated partners',
-      'Paid monthly in your local currency. Independent contractor, fully remote, with a path to full time',
+      'Commission: 25% of every Family Pass bought by families you bring in (through your partners\' codes or your own), for each family\'s first 12 months',
+      'US$20 for each placement that starts with one of your families, and a US$250 bonus in any month with 40 or more new paying families',
+      'Paid monthly. Freelance contract, fully remote, with a path to full time',
     ],
-    objection: 'We already have our own matching system, so we don\'t need another platform.',
+    objection: 'We already offer relocation support, so our employees don\'t need an au pair app.',
     test: [
-      'Research 10 au pair agencies in one country of your choice. For each: name, website, country, email, whether they send au pairs abroad or place them with host families, and the language to write to them in.',
-      'Write a personalised first email (under 150 words) to one of them, inviting them to partner with PairMundo.',
-      'That agency replies: "Thanks, but we work with a few platforms already and our team is too busy to add another one." Write your answer.',
+      'Find 10 organisations in one European host country (Sweden or Spain) whose people could need an au pair: employers who hire from abroad, relocation firms or international schools. For each: name, website, who to contact (name and role), their email or LinkedIn, and why they fit.',
+      'Write a personalised first email (under 150 words) to one of them, offering their families free Family Pass days through their own PairMundo code.',
+      'They reply: "Thanks, but we already offer relocation support, and childcare is up to each family." Write your answer.',
     ],
     test_pay: 'US$30',
     sign_off: 'Badji\nCo-founder & Partnerships, PairMundo',
@@ -166,6 +175,9 @@ export const JOBS = {
     sign_off: 'Badji\nCo-founder & Partnerships, PairMundo',
   },
 };
+/** Old links to renamed roles keep working. */
+export const JOB_ALIASES = { 'partnerships-onboarding-manager': 'family-growth-lead' };
+
 export const APPLICANT_STATUSES = ['new', 'shortlisted', 'test', 'interview', 'hired', 'rejected'];
 const SCORES = ['english', 'research', 'objections', 'organisation', 'hours', 'cost'];
 const CV_TYPES = { 'application/pdf': '25504446' };
@@ -179,7 +191,10 @@ export function mountHiring(api, { db, wrap, requireRole, rateLimit, HttpError, 
   // Every email to an applicant shows the app they would be working on.
   const send = (to, subject, text) => Promise.resolve(mailer(withMedia({ to, subject, text }, { image: 'swipe-match-chat.jpg', alt: 'Swipe, match and chat in the PairMundo app', base: publicBase() })))
     .catch((e) => console.error('Email failed:', e.message));
-  const jobOf = (slug) => { const j = JOBS[slug]; if (!j) throw notFound(); return j; };
+  const slugOf = (slug) => JOB_ALIASES[slug] || slug;
+  const jobOf = (slug) => { const j = JOBS[slugOf(slug)]; if (!j) throw notFound(); return j; };
+  // Applications to a renamed role move with it.
+  for (const [from, to] of Object.entries(JOB_ALIASES)) db.prepare('UPDATE job_applications SET job = ? WHERE job = ?').run(to, from);
   const getApp = (id) => db.prepare('SELECT * FROM job_applications WHERE id = ?').get(Number(id));
   const byToken = (t) => (/^[a-f0-9]{32}$/.test(String(t)) ? db.prepare('SELECT * FROM job_applications WHERE token = ?').get(String(t)) : undefined);
   const parse = (s, d) => { try { return s ? JSON.parse(s) : d; } catch { return d; } };
@@ -224,11 +239,11 @@ export function mountHiring(api, { db, wrap, requireRole, rateLimit, HttpError, 
 
   // ---------- public ----------
   // The careers page: every open role.
-  api.get('/jobs', wrap(() => ({ jobs: Object.entries(JOBS).filter(([, j]) => j.open).map(([slug, j]) => ({ slug, title: j.title, meta: j.meta, role: j.role, apply: j.apply || 'full', country: j.country, region: j.region, locations: j.locations })) })));
+  api.get('/jobs', wrap(() => ({ jobs: Object.entries(JOBS).filter(([, j]) => j.open).map(([slug, j]) => ({ slug, title: j.title, meta: j.meta, role: j.role, apply: j.apply || 'full', country: j.country, countries: j.countries, region: j.region, locations: j.locations })) })));
   api.get('/jobs/:slug', wrap((req) => {
     const j = jobOf(req.params.slug);
     const { test: _test, pay: _pay, ...pub } = j;
-    return { slug: req.params.slug, ...pub, apply: j.apply || 'full' };
+    return { slug: slugOf(req.params.slug), ...pub, apply: j.apply || 'full' };
   }));
 
   api.post('/jobs/:slug/apply', applyLimit, wrap((req, res) => {
@@ -245,7 +260,7 @@ export function mountHiring(api, { db, wrap, requireRole, rateLimit, HttpError, 
     const location = j.locations ? j.locations.find((l) => `${l.city}, ${l.country}` === String(b.location ?? '')) : null;
     if (j.locations && !location) throw bad(`Pick the city you live in: ${j.locations.map((l) => l.city).join(', ')}.`);
     const country = location ? location.country : str(b.country, 2)?.toUpperCase() || null;
-    if (j.country && country !== j.country) throw bad(`This role is only open to people living in ${j.region}.`);
+    if ((j.country && country !== j.country) || (j.countries && !j.countries.includes(country))) throw bad(`This role is only open to people living in ${j.region}.`);
     const years = full ? Number(b.years_b2b) : null;
     if (full && (!Number.isFinite(years) || years < 0 || years > 50)) throw bad('Enter your years of B2B outreach experience as a number.');
     const video = full ? str(b.video_url, 500) : null;
@@ -262,9 +277,9 @@ export function mountHiring(api, { db, wrap, requireRole, rateLimit, HttpError, 
       if (!buf.subarray(0, 4).toString('hex').startsWith(CV_TYPES['application/pdf'])) throw bad('That file is not a valid PDF.');
       cv = buf;
     }
-    if (db.prepare('SELECT 1 FROM job_applications WHERE job = ? AND email = ?').get(req.params.slug, email)) throw new HttpError(409, "You've already applied with this email. We'll be in touch.");
+    if (db.prepare('SELECT 1 FROM job_applications WHERE job = ? AND email = ?').get(slugOf(req.params.slug), email)) throw new HttpError(409, "You've already applied with this email. We'll be in touch.");
     const r = db.prepare(`INSERT INTO job_applications (job, name, email, country, location, phone, linkedin, years_b2b, hours_ok, languages, video_url, campaign_answer, objection_answer, cv_mime, cv_data, token)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(req.params.slug, name, email, country, location ? location.city : null, str(b.phone, 60) || null,
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(slugOf(req.params.slug), name, email, country, location ? location.city : null, str(b.phone, 60) || null,
       str(b.linkedin, 300) || null, years, b.hours_ok && b.hours_ok !== 'false' ? 1 : 0, str(b.languages, 200) || null, video || null, campaign, objection,
       cv ? 'application/pdf' : null, cv, randomBytes(16).toString('hex'));
     send(email, `We received your application: ${j.title}`, [`Hello ${name},`, '',

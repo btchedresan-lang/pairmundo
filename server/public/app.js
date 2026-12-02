@@ -4061,6 +4061,7 @@ views.jobs = async ([slug], qs) => {
   // A role in several cities: pick yours.
   const countryField = j.locations ? `<select name="location" required><option value="">—</option>${j.locations.map((l) => `<option value="${esc(`${l.city}, ${l.country}`)}">${esc(l.city)}, ${esc(cname(l.country))}</option>`).join('')}</select>`
     : j.country ? `<input value="${esc(cname(j.country))}" disabled><input type="hidden" name="country" value="${esc(j.country)}">`
+    : j.countries ? `<select name="country" required><option value="">—</option>${j.countries.map((c) => [c, cname(c)]).sort((a, b) => a[1].localeCompare(b[1])).map(([c, n]) => `<option value="${esc(c)}">${esc(n)}</option>`).join('')}</select>`
     : `<select name="country" required>${options(COUNTRIES, '', '—')}</select>`;
   render(`<p style="max-width:760px;margin:16px auto 0"><a href="#/careers">← All jobs</a></p><div class="card" style="max-width:760px;margin:12px auto 24px"><h1>${esc(j.title)}</h1><p class="muted">${esc(j.meta)}</p>
     ${j.locations ? `<div class="alert">📍 Open in ${esc(j.locations.map((l) => l.city).join(', ').replace(/, ([^,]*)$/, ' and $1'))}. You need to live in the city you apply for.</div>`
@@ -4083,12 +4084,12 @@ views.jobs = async ([slug], qs) => {
       <div class="form-grid"><div class="field"><label>Country you live in</label>${countryField}</div>
         <div class="field"><label>Phone or WhatsApp</label><input name="phone" autocomplete="tel"></div></div>
       <div class="form-grid"><div class="field"><label>LinkedIn profile (optional)</label><input name="linkedin" placeholder="https://linkedin.com/in/…"></div>
-        <div class="field"><label>Years of B2B outreach, lead generation or partnerships</label><input name="years_b2b" type="number" min="0" max="50" step="0.5" required></div></div>
+        <div class="field"><label>${esc(j.years_label || 'Years of B2B outreach, lead generation or partnerships')}</label><input name="years_b2b" type="number" min="0" max="50" step="0.5" required></div></div>
       <div class="field"><label>Languages you work in</label><input name="languages" placeholder="English, Spanish…"></div>
-      <label class="check"><input type="checkbox" name="hours_ok"> I can work 4 hours a day, Monday to Friday, and be online 15:00 to 17:00 Central European Time (10 PM to midnight in Manila)</label>
+      <label class="check"><input type="checkbox" name="hours_ok"> ${esc(j.hours_label || 'I can work 4 hours a day, Monday to Friday, and be online 15:00 to 17:00 Central European Time')}</label>
       <div class="field"><label>Link to a 2-minute video introducing yourself (Loom, YouTube unlisted or Google Drive)</label><input name="video_url" type="url" placeholder="https://"></div>
-      <div class="field"><label>Tell us about an outreach campaign you ran: how many people you contacted, the reply rate, and what you changed to improve it.</label><textarea name="campaign_answer" rows="5" required></textarea></div>
-      <div class="field"><label>An agency replies: "${esc(j.objection)}" What do you write back?</label><textarea name="objection_answer" rows="5" required></textarea></div>
+      <div class="field"><label>${esc(j.campaign_question || 'Tell us about an outreach campaign you ran: how many people you contacted, the reply rate, and what you changed to improve it.')}</label><textarea name="campaign_answer" rows="5" required></textarea></div>
+      <div class="field"><label>${esc(j.objection_by || 'An agency')} replies: "${esc(j.objection)}" What do you write back?</label><textarea name="objection_answer" rows="5" required></textarea></div>
       <div class="field"><label>Your CV (PDF, under 4 MB)</label><input type="file" id="cvFile" accept="application/pdf"></div>
       <p class="muted small">We use your application only to consider you for this role, and delete it if you ask us to.</p>
       <button class="btn">Send application</button><div id="err"></div></form>`}`);
@@ -4150,7 +4151,7 @@ async function pipelineApplicant(head, id) {
     <div class="card"><p>${[esc(a.email), a.phone && esc(a.phone), a.location && `📍 ${esc(a.location)}`, cname(a.country), full && `${a.years_b2b} years of B2B outreach`, a.languages && esc(a.languages), full && (a.hours_ok ? '✓ Can work the hours' : '✗ Not sure about the hours')].filter(Boolean).join(' · ')}</p>
       ${full ? `<p>${a.linkedin ? `<a href="${esc(a.linkedin)}" target="_blank" rel="noopener">LinkedIn</a> · ` : ''}${a.video_url ? `<a href="${esc(a.video_url)}" target="_blank" rel="noopener">▶ Watch their video</a> · ` : 'No video · '}${a.has_cv ? '<a href="#" id="openCv">📄 Open CV</a>' : 'No CV'}</p>` : ''}
       ${a.flags.length ? `<div class="alert warning">First read: ${a.flags.map(esc).join(', ')}.</div>` : '<div class="alert ok">First read: nothing missing.</div>'}
-      ${a.pay?.length ? `<details><summary class="small">Pay for the Philippines (private, adjust for their country)</summary><ul class="small">${a.pay.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}</div>
+      ${a.pay?.length ? `<details><summary class="small">Pay (private)</summary><ul class="small">${a.pay.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}</div>
     <div class="card">${full ? `<h3>Their campaign</h3><p style="white-space:pre-wrap">${esc(a.campaign_answer)}</p>
       <h3>Objection: "${esc(a.objection)}"</h3><p style="white-space:pre-wrap">${esc(a.objection_answer)}</p>`
       : (a.questions || []).map((q) => `<h3>${esc(q.label)}</h3><p style="white-space:pre-wrap">${esc(a[q.key])}</p>`).join('')}
