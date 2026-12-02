@@ -10,56 +10,53 @@ import { withMedia } from './mailer.js';
  *  Every role belongs to one of our markets: country (or a list in countries) is where applicants must live, region
  *  how the page names it.
  *  A role open in several cities lists them in locations instead, and applicants pick one. */
-/** Europe for remote roles: the EU, the EEA, Switzerland and the UK. */
-const EUROPE = ['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'IS', 'LI', 'NO', 'CH', 'GB'];
-
 export const JOBS = {
   // Revenue is families buying the Family Pass, so this role is measured on paid families. It started as a
-  // Philippines-only agency partnerships role (old slug in JOB_ALIASES); agency outreach is now its secondary part.
+  // Philippines-only agency partnerships role (old slug in JOB_ALIASES). Badji handles agencies himself, so the role
+  // is families only, found locally in Stockholm, our launch market.
   'family-growth-lead': {
     open: true,
-    countries: EUROPE, region: 'Europe',
-    title: 'Family Growth Lead',
-    meta: 'Remote from Europe · Part-time (20 hours a week) · Base + commission on every paying family',
-    about: 'PairMundo is an app where au pairs and host families find each other, with ID checks and two-way reviews. Families pay for a Family Pass to message matches and propose a placement; au pairs never pay. We launched in Sweden in November 2026 and are a small, early-stage US company.',
-    role: 'You bring us paying host families. Most of the work is remote B2B in English: companies that offer childcare or au pairs as an employee benefit, relocation and expat firms, and international schools, who pass PairMundo on to the families they look after. You also reach families directly in our host markets, starting with Sweden, and keep our au pair agencies sending au pairs. You are measured on one number: new paying families each month.',
+    country: 'SE', region: 'the Stockholm area',
+    title: 'Family Growth Lead, Stockholm',
+    meta: 'Stockholm · Part-time (about 20 hours a week) · Base + commission on every paying family',
+    about: 'PairMundo is an app where au pairs and host families find each other, with ID checks and two-way reviews. Families pay for a Family Pass to message matches and propose a placement; au pairs never pay. We launched in Sweden in November 2026: in our first week, 127 au pairs from over 30 countries joined and 16 matches were made. We are a small, early-stage company.',
+    role: 'Au pairs are coming to us on their own. What we need now is host families, and that is your whole job: finding families in and around Stockholm and bringing them onto PairMundo. No agency outreach and no partner management. The app does the onboarding, matching, payments and reminders, and shows every family who joins with your link, and what you earn from them. You are measured on one number: new paying families each month.',
     tasks: [
-      'Find companies whose people need childcare: employers who hire from abroad, relocation and expat firms, and international schools, starting in Sweden and then other European host countries such as Spain',
-      'Email them, follow up, book 15-minute calls and run them in English',
-      'Set each partner up with their own code (it gives their families free Family Pass days and tracks who joins) and the materials to share it',
-      'Check that each partner\'s families sign up and buy a pass, and fix what gets in the way',
-      'Reach host families directly where it works: expat and parents\' groups, school newsletters and local events',
-      'Keep our au pair agencies active, so families always have au pairs to choose from (a smaller part of the role)',
-      'Send a short Friday report: new paying families, placements started, and your pipeline',
+      'Find host families where they already are: expat and parents\' groups online and in person, international preschools and schools, open preschools, family cafés and expat events',
+      'Start real conversations with parents, in Swedish and English, and share your own PairMundo link and QR code (it gives families free Family Pass days and counts every family who joins for you)',
+      'Turn up where families gather: a talk at a parents\' group, a stand at an international school fair, a coffee with a group of expat parents',
+      'Ask international schools, preschools and relocation firms nearby to pass PairMundo on to their families, each with their own code',
+      'Tell us what families ask and what stops them signing up, so we can fix it',
+      'Send a short Friday report: new families, new paying families, and what worked',
     ],
     needs: [
-      '2+ years in B2B sales, partnerships, business development or account management',
-      'Excellent written and spoken English. Swedish, Spanish or another European language is a plus',
-      'Comfortable with spreadsheets, CRMs, mail-merge tools and video calls',
-      'About 20 hours a week, Monday to Friday, mostly on your own schedule. You are online for replies and calls 2 hours a day between 15:00 and 17:00 Central European Time',
-      'You live in Europe and can invoice us as a freelancer or through your own company',
-      'A plus: experience in HR, relocation, education, childcare or the au pair industry',
+      'You live in or near Stockholm and can meet people in person',
+      'Fluent Swedish and English',
+      'You\'re at ease starting conversations with parents, and you follow up',
+      'Experience in sales, marketing, community building or working with families. Having been an au pair or a host family is a big plus',
+      'About 20 hours a week, including some evenings and weekends when families are free',
+      'You can invoice us (F-skatt or your own company)',
     ],
-    hours_label: 'I can work about 20 hours a week, Monday to Friday, and be online 15:00 to 17:00 Central European Time',
-    years_label: 'Years of B2B sales, partnerships or business development',
-    campaign_question: 'Tell us about a time you brought in customers or partners: who you reached out to, how many, what came of it, and what you changed to do better.',
-    objection_by: 'An HR manager',
+    hours_label: 'I can work about 20 hours a week in and around Stockholm, including some evenings and weekends',
+    years_label: 'Years of sales, marketing or community work',
+    campaign_question: 'Tell us about a time you got people to sign up, join or buy something: who they were, how you reached them, how many said yes, and what you changed to do better.',
+    objection_by: 'A parent',
     // Shown on the public page. The amounts stay private: the admin sees them on each applicant.
     pay_public: [
       'A monthly base, plus uncapped commission on every family you bring in who buys a Family Pass, and a bonus each time one of their au pairs starts',
-      'We share the amounts once you apply. Freelance contract, fully remote, with a path to full time',
+      'We share the amounts once you apply. Freelance contract, with a path to more hours',
     ],
     pay: [
       'Base: US$400 to US$500 a month, depending on experience',
-      'Commission: 25% of every Family Pass bought by families you bring in (through your partners\' codes or your own), for each family\'s first 12 months',
+      'Commission: 25% of every Family Pass bought by families you bring in (through your own code or a partner\'s), for each family\'s first 12 months',
       'US$20 for each placement that starts with one of your families, and a US$250 bonus in any month with 40 or more new paying families',
-      'Paid monthly. Freelance contract, fully remote, with a path to full time',
+      'Paid monthly. Freelance contract, with a path to more hours',
     ],
-    objection: 'We already offer relocation support, so our employees don\'t need an au pair app.',
+    objection: 'We\'ve thought about an au pair, but it feels like a big step, and we wouldn\'t know where to start.',
     test: [
-      'Find 10 organisations in one European host country (Sweden or Spain) whose people could need an au pair: employers who hire from abroad, relocation firms or international schools. For each: name, website, who to contact (name and role), their email or LinkedIn, and why they fit.',
-      'Write a personalised first email (under 150 words) to one of them, offering their families free Family Pass days through their own PairMundo code.',
-      'They reply: "Thanks, but we already offer relocation support, and childcare is up to each family." Write your answer.',
+      'List 10 places in or around Stockholm, online or in person, where host families could find out about PairMundo. For each: what it is, a link or address, roughly how many families it reaches, and how you would approach it.',
+      'Write a short post (under 120 words, in Swedish or English) for one of them, inviting parents to try PairMundo.',
+      'A parent replies: "We\'ve looked at au pairs before, but we\'d rather go through an agency so someone else handles everything." Write your answer.',
     ],
     test_pay: 'US$30',
     sign_off: 'Badji\nCo-founder & Partnerships, PairMundo',
