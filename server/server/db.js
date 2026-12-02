@@ -722,7 +722,7 @@ CREATE TABLE IF NOT EXISTS partner_base_pay (
 -- People applying for a job at PairMundo (hiring.js), from the public job page through test task and interview.
 CREATE TABLE IF NOT EXISTS job_applications (
   id INTEGER PRIMARY KEY,
-  job TEXT NOT NULL,                              -- a key of JOBS, e.g. partnerships-onboarding-manager
+  job TEXT NOT NULL,                              -- a key of JOBS, e.g. family-growth-lead
   name TEXT NOT NULL,
   email TEXT NOT NULL,
   country TEXT,
