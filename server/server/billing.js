@@ -1,12 +1,18 @@
-// What partner agencies pay PairMundo, through Stripe: the Closed Loop plan as a monthly subscription the agency starts
-// on Stripe's own checkout page (card details stay with Stripe), the per-stay fee added to its next invoice, and
-// Stripe's billing portal where the agency changes its card, downloads invoices or cancels.
+// What partner agencies pay PairMundo, through Stripe. Agencies that only send au pairs list for free and pay a match fee
+// for each of their au pairs placed, on an invoice Stripe emails them (no card needed up front). Agencies with host
+// families pay the monthly plan, a subscription they start on Stripe's own checkout page (card details stay with
+// Stripe), with the fee per au pair placed with their families added to their next invoice, and Stripe's billing
+// portal where they change their card, download invoices or cancel.
 // Off unless STRIPE_SECRET_KEY is set and AGENCY_BILLING=stripe. If the billing portal was never set up in the Stripe
 // dashboard, the first agency to open it sets it up with card updates, invoices and cancelling.
 import { stripeApi } from './identity.js';
 
-/** The Closed Loop plan, in euro cents. Founding partners get the first 12 months at founding_monthly. */
-export const AGENCY_PLAN = { currency: 'eur', monthly: 12900, founding_monthly: 9700, founding_months: 12, per_start: 7500 };
+/** What agencies pay, in euro cents.
+ *  - Sending agencies (Works as: sending): no monthly fee, sending_match for each of their au pairs placed.
+ *  - Host agencies (host or both): monthly, the first free_months free; founding partners get the first 12 paid months
+ *    at founding_monthly. Their families' Family Pass is included, plus per_start for each au pair placed with one
+ *    of their families. An agency working both ways pays this once, and no sending fee. */
+export const AGENCY_PLAN = { currency: 'eur', monthly: 12900, founding_monthly: 9700, founding_months: 12, per_start: 7500, sending_match: 10000, free_months: 3 };
 const FOUNDING_COUPON = 'PAIRMUNDO-FOUNDING-PARTNER';
 
 export function createBilling({ secretKey = process.env.STRIPE_SECRET_KEY, mode = process.env.AGENCY_BILLING, fetchImpl = fetch } = {}) {
@@ -67,6 +73,22 @@ export function createBilling({ secretKey = process.env.STRIPE_SECRET_KEY, mode 
     /** Adds a charge to the agency's next invoice. Returns the invoice item's id. */
     async charge({ customer, amount, currency, description, metadata }) {
       return (await call('POST', '/invoiceitems', { customer, amount, currency, description, metadata })).id;
+    },
+    /** Takes a charge back off the next invoice, before that invoice is made. */
+    async uncharge(itemId) {
+      await call('DELETE', `/invoiceitems/${encodeURIComponent(itemId)}`);
+    },
+    /** A one-off invoice Stripe emails to the agency, payable online within days_until_due. Returns the invoice's id. */
+    async invoice({ customer, amount, currency, description, metadata, daysUntilDue = 14 }) {
+      const inv = await call('POST', '/invoices', { customer, collection_method: 'send_invoice', days_until_due: daysUntilDue, auto_advance: 'false', currency, description, metadata });
+      await call('POST', '/invoiceitems', { customer, invoice: inv.id, amount, currency, description, metadata });
+      await call('POST', `/invoices/${inv.id}/finalize`, {});
+      await call('POST', `/invoices/${inv.id}/send`, {});
+      return inv.id;
+    },
+    /** Cancels an invoice that hasn't been paid. */
+    async voidInvoice(invoiceId) {
+      await call('POST', `/invoices/${encodeURIComponent(invoiceId)}/void`, {});
     },
   };
 }

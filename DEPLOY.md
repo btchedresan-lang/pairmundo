@@ -97,9 +97,14 @@ Ambassadors who accepted the agreement get a **Set up payouts** button on their 
 
 Until then, pay ambassadors yourself from the payout sheet and press **Mark as paid**, as before.
 
-## Agency billing (Closed Loop)
+## Agency billing
 
-Agencies with a Closed Loop see their plan on their agency page: free during their pilot, then €129 a month (€97 for the first 12 months for agencies that joined by `AGENCY_FOUNDING_UNTIL`, default 2026-12-31), plus €75 for each au pair who starts with one of their families. **Set up payment** opens Stripe Checkout; a pilot still running becomes a free trial, so the card is only charged once the pilot ends. **Manage billing and invoices** opens Stripe's billing portal. Stay fees go onto the agency's next invoice by themselves, and you can waive one on the agency's admin page.
+What an agency pays depends on its "Works as" answer (`server/billing.js` `AGENCY_PLAN`):
+
+- **Sending agencies** (only send au pairs): free to list, no card. €100 for each of their au pairs placed, due once both sides confirm the placement in the app. Each fee is its own Stripe invoice, emailed to the agency and payable online within 14 days.
+- **Host agencies and agencies working both ways** (or any agency with a Closed Loop): €129 a month (€97 for the first 12 months for agencies that joined by `AGENCY_FOUNDING_UNTIL`, default 2026-12-31), with their first 3 months free (or their pilot, if you set one). The plan includes the Family Pass for their families. Plus €75 for each au pair placed with one of their families, added to their next invoice. No fee during the free months. If they never start the plan, nothing is locked: their families buy their own Family Pass.
+
+**Set up payment** / **Start free months** on the agency page opens Stripe Checkout; the free months become a Stripe trial. **Manage billing and invoices** opens Stripe's billing portal. If a confirmed placement is cancelled before the stay starts, its fee is waived and taken off Stripe (invoice voided, or the line removed from the next invoice); if Stripe can't (already paid), you're notified to refund it there. You can also waive a waiting fee on the agency's admin page.
 
 1. In Render → Environment, set `AGENCY_BILLING` to `stripe` (uses the same `STRIPE_SECRET_KEY`).
 2. Add the events `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted` to the Stripe webhook at `https://pairmundo.com/api/stripe/webhook`.

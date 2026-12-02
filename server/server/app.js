@@ -1409,7 +1409,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
   const trialDays = () => { const n = Math.floor(Number(process.env.FAMILY_TRIAL_DAYS)); return n > 0 && n <= 90 ? n : 0; };
   const activePass = (userId) => db.prepare("SELECT * FROM passes WHERE user_id = ? AND ends_at > datetime('now') ORDER BY ends_at DESC LIMIT 1").get(userId);
   // A family in an agency space that covers the pass pays the agency instead, so PairMundo doesn't charge them.
-  const needsPass = (u) => passRequired(u) && u.role === 'family' && !activePass(u.id) && !agencySpace(u)?.covers_pass;
+  const needsPass = (u) => passRequired(u) && u.role === 'family' && !activePass(u.id) && !partners.coversPass(agencySpace(u));
   const passView = (u) => {
     const p = activePass(u.id);
     return { required: passRequired(u) && u.role === 'family', active: !!p, trial: p?.source === 'trial', early: p?.source === 'early', early_bonus: earlyView(u), gift_active: p?.source === 'gift', gift: giftView(u), ends_at: p?.ends_at ?? null, days: FAMILY_PASS.days, price: FAMILY_PASS.price, web_checkout: !!checkout, product_id: FAMILY_PASS.product_id,
@@ -2759,6 +2759,8 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     if (fresh.aupair_confirmed && fresh.family_confirmed) {
       db.prepare("UPDATE placements SET status = 'confirmed' WHERE id = ?").run(p.id);
       attachGuarantee(p.family_id);
+      // Both sides said yes: the agencies' fees for this placement are due.
+      partners.placementFees(p).catch((e) => console.error('Agency placement fee failed:', e.message));
       for (const uid of [p.aupair_id, p.family_id]) notify(uid, 'placement', 'Your placement is confirmed. Next: read and sign the au pair agreement together.', {}, `#/placements/${p.id}/agreement`);
     }
     return placementView(db.prepare('SELECT * FROM placements WHERE id = ?').get(p.id), req.user);
@@ -2773,10 +2775,12 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     const other = req.user.id === p.aupair_id ? p.family_id : p.aupair_id;
     notify(other, 'placement', next === 'cancelled' ? 'Your placement was cancelled.' : `Your placement is now ${next}.`, {}, `#/placements/${p.id}`);
     if (next === 'cancelled') claimRematch(p, p.status);
+    // Called off before the stay started: no agency fee for it.
+    if (next === 'cancelled' && p.status === 'confirmed') partners.placementCancelled(p).catch((e) => console.error('Agency fee cancel failed:', e.message));
     // The stay has started: whoever an ambassador brought in, on either side, earns them the placement reward.
     if (next === 'active') for (const uid of [p.aupair_id, p.family_id]) addReward(uid, 'placement', AMBASSADOR_REWARDS.placement, `Placement ${p.id}`);
-    // A Closed Loop agency whose pilot is over owes its fee for a stay that starts with one of its families.
-    if (next === 'active') partners.placementStarted(p).catch((e) => console.error('Agency stay fee failed:', e.message));
+    // Placements confirmed before agency fees were charged at confirmation are charged when the stay starts (once).
+    if (next === 'active') partners.placementFees(p).catch((e) => console.error('Agency placement fee failed:', e.message));
     // So does a partner agency referral of either side, for the agency's referral fee.
     if (next === 'active') {
       db.prepare(`UPDATE agency_referrals SET status = 'started', started_at = datetime('now')
@@ -3281,7 +3285,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
       return { kind: 'agency', code: a.code, name: a.name, link: referralLink(a), links: raceLinks(a), goal: AGENCY_AUPAIR_GOAL, network: agencyNetworkOn(), ...own,
         ...(own.earns ? { earnings: { this_month: ambassadorStats(a, new Date().toISOString().slice(0, 7)), total: ambassadorStats(a) } } : {}),
         this_month: agencyStats(a, new Date().toISOString().slice(0, 7)), total: agencyStats(a),
-        space: { closed_network: !!a.closed_network, mask_contacts: !!a.mask_contacts, covers_pass: !!a.covers_pass, approve_families: !!a.approve_families,
+        space: { closed_network: !!a.closed_network, mask_contacts: !!a.mask_contacts, covers_pass: partners.coversPass(a), approve_families: !!a.approve_families,
           share_aupairs: !!a.share_aupairs, pilot_until: a.pilot_until ?? null, loop: !!a.closed_network || (!!a.covers_pass && !!a.mask_contacts), aupair_criteria: criteriaOf(a), family_criteria: criteriaOf(a, 'family_criteria'),
           aupairs: db.prepare("SELECT COUNT(*) n FROM users WHERE ref_code = ? AND role = 'aupair'").get(a.code).n,
           families: db.prepare("SELECT COUNT(*) n FROM users WHERE ref_code = ? AND role = 'family'").get(a.code).n },

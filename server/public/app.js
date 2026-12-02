@@ -735,13 +735,17 @@ views.claim = async ([token]) => {
 // Agencies get their own account: no profile, nobody sees it, and once PairMundo links it to the agency's code it
 // shows how the agency's au pairs are doing.
 const WORKS_AS = () => ({ sending: tr('We send au pairs abroad'), host: tr('We find host families'), both: tr('Both') });
+/** What each kind of agency pays, in one line (billing.js AGENCY_PLAN). */
+const WORKS_AS_PRICE = () => ({ sending: tr('Free to list. €100 only when one of your au pairs is placed.'),
+  host: tr('3 months free, then €129 a month (€97 in year one). Your families get the Family Pass included. €75 per au pair placed.'),
+  both: tr('Same as host families. No extra fee for the au pairs you send.') });
 const worksAsPick = (current = '') => `<div class="field"><label>${tr('Your agency…')}</label>
-  ${Object.entries(WORKS_AS()).map(([k, v]) => `<label class="check"><input type="radio" name="works_as" value="${k}" required ${current === k ? 'checked' : ''}> ${v}</label>`).join('')}</div>`;
+  ${Object.entries(WORKS_AS()).map(([k, v]) => `<label class="check"><input type="radio" name="works_as" value="${k}" required ${current === k ? 'checked' : ''}> <span>${v}<br><span class="muted small">${WORKS_AS_PRICE()[k]}</span></span></label>`).join('')}</div>`;
 views['agency-signup'] = (_, query) => {
   if (me) return go('#/');
   // One short form: the agency gets its code and page the moment it's sent. Everything else can wait for the agency page.
   render(`<div class="card" style="max-width:480px;margin:32px auto"><h1>${tr('Create an agency account')}</h1>
-    <p class="muted">${tr('Free for au pair agencies. You get your agency code straight away: your au pairs and families join with it, and your page shows how they are doing.')}</p>
+    <p class="muted">${tr('Free to list. Pay only when you place. You get your agency code straight away: your au pairs and families join with it, and your page shows how they are doing.')}</p>
     <form id="f">
       <div class="field"><label>${tr('Agency name')}</label><input name="name" required autocomplete="organization"></div>
       <div class="field"><label>${tr('Country')}</label><select name="country" required>${options(COUNTRIES, '', tr('Choose…'))}</select></div>
@@ -821,9 +825,6 @@ views.agency = async () => {
     ${amb.network ? `<div class="card"><h2>🤝 ${tr('Partner agencies')}</h2><p>${tr('Find agencies to work with, like a sending agency for your families or a host agency for your au pairs. Partners share their spaces, and you can show memberships like IAPA.')}</p>
       <a class="btn sm" href="#/network">${tr('Open partner agencies')}</a></div>` : ''}
     ${amb.space ? `<details class="card"><summary><strong>${amb.space.loop ? `🔒 ${tr('Your Closed Loop')}` : `⚙️ ${tr('Who sees whom')}`}</strong> <span class="muted small">${tr('Which au pairs your families see, and who sees your au pairs')}</span></summary>
-      ${amb.space.loop ? `<p>${amb.space.pilot_until && amb.space.pilot_until >= new Date().toISOString().slice(0, 10)
-    ? tr('Free pilot until {date}. After that: €129 a month (€97 in your first year as a founding partner) and €75 per au pair who starts with one of your families.', { date: esc(new Date(`${amb.space.pilot_until}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })) })
-    : tr('€129 a month (€97 in your first year as a founding partner) and €75 per au pair who starts with one of your families.')}</p>` : ''}
       <p>${trn(amb.space.families, '{n} family has joined with your code.', '{n} families have joined with your code.')} ${trn(amb.space.aupairs, '{n} au pair has joined with your code.', '{n} au pairs have joined with your code.')}</p>
       <ul>${[[true, amb.space.aupair_criteria?.only_own || (amb.space.closed_network && !amb.space.aupair_criteria) ? tr('Your families see only your au pairs and your partner agencies\' au pairs.')
       : amb.space.aupair_criteria ? tr('Your families see your au pairs, and au pairs on PairMundo who fit your criteria.') : tr('Your families see every au pair on PairMundo, yours first labelled "Prepared & approved by {agency}".', { agency: esc(amb.name) })],
@@ -1886,20 +1887,31 @@ const agencyLoginsCard = (amb) => (!amb.owner || !(amb.logins || []).some((l) =>
   : `<div class="card"><h3>${tr('Who else signs in to your agency')}</h3><table>${amb.logins.filter((l) => l.status === 'active').map((l) => `<tr><td>${esc(l.name)} <span class="muted small">${esc(l.email)}</span></td>
     <td><button class="btn ghost sm" data-plogin="${l.id}" data-d="remove">${tr('Remove')}</button></td></tr>`).join('')}</table>
     <p class="muted small">${tr('Colleagues join by choosing "Is your agency already on PairMundo?" when they sign up, with your code {code}.', { code: esc(amb.code) })}</p></div>`);
-/** The Closed Loop plan: free during the pilot, then a monthly subscription the agency starts on Stripe's page. */
+/** What the agency pays. Sending agencies: nothing up front, a fee per au pair placed. Host agencies: the monthly plan,
+ *  free for its first months, which includes their families' Family Pass, plus a fee per au pair placed. */
 function agencyBillingCard(b, owner) {
-  if (!b?.needed) return '';
+  if (!b?.side) return '';
   const eur = (c) => `€${(c / 100).toFixed(0)}`;
+  const fees = b.charges?.length ? `<details><summary class="small">${tr('Placement fees')}</summary><table>${b.charges.map((c) => `<tr><td>${fmtDate(c.created_at)}</td><td>${esc(c.description || '')}</td>
+    <td>${c.status === 'waived' ? `<s>${eur(c.amount_cents)}</s> ${tr('Cancelled')}` : eur(c.amount_cents)}</td></tr>`).join('')}</table></details>` : '';
+  if (b.side === 'sending') {
+    return `<div class="card"><h2>💶 ${tr('What you pay')}</h2>
+      <p><strong>${tr('Free to list. Pay only when you place.')}</strong></p>
+      <ul><li>${tr('No monthly fee, no card needed. Add as many au pairs as you like.')}</li>
+        <li>${tr('{fee} for each of your au pairs placed with a family, once both sides confirm the placement in the app. Stripe emails you the invoice.', { fee: eur(b.plan.sending_match) })}</li>
+        <li>${tr('If the stay is cancelled before it starts, you pay nothing.')}</li></ul>${fees}</div>`;
+  }
   const price = b.founding ? tr('{price} a month for your first 12 months as a founding partner, then {full}', { price: eur(b.plan.founding_monthly), full: eur(b.plan.monthly) }) : tr('{price} a month', { price: eur(b.plan.monthly) });
-  return `<div class="card"><h2>💳 ${tr('Your Closed Loop plan')}</h2>
-    <p>${price}, ${tr('plus {fee} for each au pair who starts with one of your families.', { fee: eur(b.plan.per_start) })}</p>
-    ${b.subscribed ? `<p>✓ ${b.status === 'trialing' ? tr('Your card is saved. Your free pilot runs until {date}, and the first payment comes after it.', { date: esc(fmtDate(b.pilot_until)) })
+  return `<div class="card"><h2>💳 ${tr('Your monthly plan')}</h2>
+    <p>${price}. ${tr("Your families get the Family Pass included, so they don't pay PairMundo.")} ${tr('Plus {fee} for each au pair placed with one of your families.', { fee: eur(b.plan.per_start) })} ${tr('You set your own price to your families.')}</p>
+    ${b.subscribed ? `<p>✓ ${b.status === 'trialing' ? tr('Your card is saved. Your free months run until {date}, and the first payment comes after them.', { date: esc(fmtDate(b.pilot_until || b.free_until)) })
       : b.status === 'past_due' ? `<span class="chip warn">${tr('Your last payment didn\'t go through. Update your card.')}</span>` : tr('Your plan is active.')}</p>`
-    : `<p>${b.in_pilot ? tr('Your free pilot runs until {date}. Add your card now so nothing stops when it ends. You pay nothing before then.', { date: esc(fmtDate(b.pilot_until)) }) : tr('Set up your plan to keep your Closed Loop running.')}</p>`}
+    : `<p>${b.free_until ? tr('Start now and your first {n} months are free, until {date}. You pay nothing before then and can cancel any time.', { n: b.plan.free_months, date: esc(fmtDate(b.free_until)) })
+      : tr('Set up your plan so your families get the Family Pass included.')}</p>`}
     ${!b.enabled ? `<p class="muted small">${tr('Card payments for agencies are coming soon. PairMundo will send you an invoice meanwhile.')}</p>`
     : !owner ? `<p class="muted small">${tr('Your agency\'s main account manages billing.')}</p>`
-      : `<div class="row">${b.subscribed ? '' : `<button class="btn sm" id="planStart">${tr('Set up payment')}</button>`}${b.can_manage ? `<button class="btn ghost sm" id="planManage">${tr('Manage billing and invoices')}</button>` : ''}</div>`}
-    ${b.charges?.length ? `<details><summary class="small">${tr('Stay fees')}</summary><table>${b.charges.map((c) => `<tr><td>${fmtDate(c.created_at)}</td><td>${esc(c.description || '')}</td><td>${eur(c.amount_cents)}</td></tr>`).join('')}</table></details>` : ''}</div>`;
+      : `<div class="row">${b.subscribed ? '' : `<button class="btn sm" id="planStart">${b.free_until ? tr('Start free months') : tr('Set up payment')}</button>`}${b.can_manage ? `<button class="btn ghost sm" id="planManage">${tr('Manage billing and invoices')}</button>` : ''}</div>`}
+    ${fees}</div>`;
 }
 /** Wires the agreement, details, logins and billing parts of an agency's or ambassador's page. */
 function wirePartnerPage(amb, reload) {
@@ -3515,7 +3527,7 @@ async function adminMessages(head, qs) {
   };
   if ($('msgResume')) $('msgResume').onclick = async () => { try { const r = await api('/admin/messages/resume', { method: 'POST' }); toast(`Emailing ${r.pending} more`); } catch (e) { toast(e.message); } };
 }
-/** Self sign-up, extra logins, the agreement, reward payouts and Closed Loop billing, on one agency's or ambassador's admin page. */
+/** Self sign-up, extra logins, the agreement, reward payouts and agency billing, on one agency's or ambassador's admin page. */
 function partnerAdminCard(a) {
   const b = a.billing;
   return `<div class="card"><h3>Account</h3>
@@ -3528,11 +3540,12 @@ function partnerAdminCard(a) {
       ${a.payouts_ready && a.stats.owed_cents > 0 ? `<button class="btn sm" id="payRewards">Pay everything owed now (${usd(a.stats.owed_cents)})</button>` : ''}
       ${a.reward_payouts?.length ? `<table>${a.reward_payouts.map((p) => `<tr><td>${fmtTime(p.created_at)}</td><td>${usd(p.amount_cents)}${p.currency !== 'usd' ? ` → ${(p.amount_sent / 100).toFixed(2)} ${esc(p.currency.toUpperCase())}` : ''}</td>
         <td>${p.status === 'paid' ? '✓ Sent' : p.status === 'failed' ? `<span class="chip warn">Failed</span> <span class="muted small">${esc(p.error || '')}</span>` : 'Sending…'}</td></tr>`).join('')}</table>` : ''}` : ''}
-    ${b?.needed ? `<h4>Closed Loop billing</h4><p class="small">${b.subscribed ? `Stripe subscription: <strong>${esc(b.status)}</strong>${b.subscription ? ` <span class="muted">${esc(b.subscription)}</span>` : ''}` : b.in_pilot ? `Free pilot until ${fmtDate(b.pilot_until)}. They can already add their card; the first charge comes after the pilot.` : '<span class="chip warn">No plan set up</span> They set it up from their agency page.'}
-      ${b.enabled ? '' : ' (Card billing is off: set AGENCY_BILLING=stripe, see DEPLOY.md.)'}</p>
-      ${a.charges?.length ? `<table><tr><th>When</th><th>Stay fee</th><th>Status</th><th></th></tr>${a.charges.map((c) => `<tr><td>${fmtTime(c.created_at)}</td><td>€${(c.amount_cents / 100).toFixed(0)} <span class="muted small">${esc(c.description || '')}</span></td>
-        <td>${c.status === 'billed' ? '✓ On their next invoice' : c.status === 'waived' ? 'Waived' : c.status === 'failed' ? `<span class="chip warn">Failed</span> ${esc(c.error || '')}` : 'Waits for their billing'}</td>
-        <td>${['pending', 'failed'].includes(c.status) ? `<button class="btn ghost sm" data-waive="${c.id}">Waive</button>` : ''}</td></tr>`).join('')}</table>` : ''}` : ''}</div>`;
+    ${b?.side === 'sending' ? '<h4>Billing</h4><p class="small">Sending agency: no monthly fee. Each placement fee is invoiced by email through Stripe.</p>' : ''}
+    ${b?.needed ? `<h4>Monthly plan</h4><p class="small">${b.subscribed ? `Stripe subscription: <strong>${esc(b.status)}</strong>${b.subscription ? ` <span class="muted">${esc(b.subscription)}</span>` : ''}` : b.in_pilot ? `Free pilot until ${fmtDate(b.pilot_until)}. They can already add their card; the first charge comes after the pilot.` : `<span class="chip warn">No plan set up</span> They set it up from their agency page${b.free_until ? `, with free months until ${fmtDate(b.free_until)}` : ''}. Until then their families buy their own Family Pass.`}
+      ${b.enabled ? '' : ' (Card billing is off: set AGENCY_BILLING=stripe, see DEPLOY.md.)'}</p>` : ''}
+      ${a.charges?.length ? `<table><tr><th>When</th><th>Placement fee</th><th>Status</th><th></th></tr>${a.charges.map((c) => `<tr><td>${fmtTime(c.created_at)}</td><td>€${(c.amount_cents / 100).toFixed(0)} <span class="muted small">${esc(c.description || '')}</span></td>
+        <td>${c.status === 'billed' ? (String(c.invoice_item).startsWith('in_') ? '✓ Invoice emailed' : '✓ On their next invoice') : c.status === 'waived' ? 'Waived' : c.status === 'failed' ? `<span class="chip warn">Failed</span> ${esc(c.error || '')}` : 'Waits for their billing'}</td>
+        <td>${['pending', 'failed'].includes(c.status) ? `<button class="btn ghost sm" data-waive="${c.id}">Waive</button>` : ''}</td></tr>`).join('')}</table>` : ''}</div>`;
 }
 function wirePartnerAdmin(a, reload) {
   const $rev = document.getElementById('markReviewed');
