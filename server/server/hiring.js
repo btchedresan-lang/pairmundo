@@ -63,6 +63,8 @@ export const JOBS = {
     ],
     test_pay: 'US$30',
     sign_off: 'Badji\nCo-founder & Partnerships, PairMundo',
+    // The pay the Hire button sets up in Partnerships (US$; the base can be changed there): paid on families, not partners signed.
+    team_rates: { base: 400, signed: 0, activated: 0, revshare_pct: 0, pass_pct: 25, share_months: 12, start: 20, bonus_families: 40, bonus: 250 },
   },
   // Ambassadors sign themselves up: the job page explains the role and links to the ambassador sign-up.
   ambassador: {
@@ -414,7 +416,7 @@ export function mountHiring(api, { db, wrap, requireRole, rateLimit, HttpError, 
       const q = new URLSearchParams({ new: '1', name: a.name, email: a.email, ...(a.country ? { country: a.country } : {}), ...(a.location ? { city: a.location } : {}) });
       return { ...view(getApp(a.id), true), next: `#/admin/community?${q}` };
     }
-    const member = addTeamMember({ ...(req.body || {}), name: a.name, email: req.body?.email || a.email, country: a.country });
+    const member = addTeamMember({ ...(JOBS[a.job]?.team_rates || {}), ...(req.body || {}), name: a.name, email: req.body?.email || a.email, country: a.country });
     db.prepare("UPDATE job_applications SET status = 'hired', user_id = ?, updated_at = datetime('now') WHERE id = ?").run(member.user_id, a.id);
     return { ...view(getApp(a.id), true), member };
   }));

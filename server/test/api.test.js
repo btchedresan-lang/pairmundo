@@ -3479,3 +3479,78 @@ test('unread messages: emailed after 30 minutes, once per message, at most every
   assert.equal(mailsTo('unread-fam@test.io').length, 0, 'read messages are not emailed');
   assert.equal(mailsTo('unread-ap@test.io').length, 0, 'nothing across a block');
 });
+
+test('family growth: a partner code from Partnerships, a share of each Family Pass its families buy, and the monthly bonus', async () => {
+  const sessions = new Map();
+  const checkout = {
+    async start(user, o) { const id = `cs_${sessions.size + 1}`; sessions.set(id, { paid: true, userId: user.id, o }); return { id, url: `https://checkout.stripe.test/${id}` }; },
+    async result(id) { const s = sessions.get(id); return { paid: s.paid, userId: s.userId, plan: s.o.plan }; },
+  };
+  const { hashPassword } = await import('../server/auth.js');
+  const db2 = openDb(':memory:');
+  db2.prepare("INSERT INTO users (email, password_hash, role, name, email_verified) VALUES ('admin@grow.io', ?, 'admin', 'Admin', 1)").run(hashPassword('password123'));
+  const app2 = createApp(db2, { mailer: async (m) => { outbox.push(m); }, pusher: async (m) => m.map(() => ({ status: 'ok' })), checkout });
+  const srv = await new Promise((r) => { const s = app2.listen(0, () => r(s)); });
+  const b2 = `http://127.0.0.1:${srv.address().port}/api`;
+  const call2 = async (token, method, path, body) => {
+    const res = await fetch(b2 + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const text = await res.text();
+    let json; try { json = JSON.parse(text); } catch { json = text; }
+    return { status: res.status, body: json, type: res.headers.get('content-type') };
+  };
+  try {
+    const admin = (await call2(null, 'POST', '/auth/login', { email: 'admin@grow.io', password: 'password123' })).body.token;
+    // The growth lead: paid on families, with a bonus from the 2nd new paying family in a month (40 in real life).
+    const member = (await call2(admin, 'POST', '/pipeline/team', { name: 'Grace Lead', email: 'grace@grow.io', base: 400, signed: 0, activated: 0, revshare_pct: 0,
+      pass_pct: 25, share_months: 12, start: 20, bonus_families: 2, bonus: 250 })).body;
+    assert.equal(member.pass_pct, 25);
+    assert.equal(member.start_cents, 2000);
+    db2.prepare("UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?").run(hashPassword('password123'), member.user_id);
+    const grace = (await call2(null, 'POST', '/auth/login', { email: 'grace@grow.io', password: 'password123' })).body.token;
+
+    // She adds a relocation firm and makes its code: 30 free pass days by default, a link and a QR code.
+    const lead = (await call2(grace, 'POST', '/pipeline/leads', { name: 'Nordic Relocation AB', kind: 'relocation firm', country: 'SE', owner_id: member.user_id })).body;
+    assert.equal(lead.kind, 'relocation');
+    assert.match(lead.next.text, /first email/);
+    let r = await call2(grace, 'POST', `/pipeline/leads/${lead.id}/code`);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'NORDICRELO');
+    assert.equal(r.body.gift_days, 30);
+    assert.match(r.body.link, /\?ref=NORDICRELO$/);
+    assert.equal((await call2(grace, 'POST', `/pipeline/leads/${lead.id}/code`)).status, 409);
+    r = await call2(grace, 'GET', `/pipeline/leads/${lead.id}/qr.svg`);
+    assert.match(r.type, /image\/svg\+xml/);
+    assert.match(r.body, /<svg/);
+    assert.equal((await call2(null, 'GET', `/pipeline/leads/${lead.id}/qr.svg`)).status, 401);
+
+    // Two families join with the code and buy a pass. A family without the code earns her nothing.
+    const reg = async (email, extra = {}) => (await call2(null, 'POST', '/auth/register', { email, password: 'password123', role: 'family', name: `${email.split('@')[0]} Test`, country: 'SE', ...extra })).body;
+    const buy = async (fam, plan) => { const c = await call2(fam.token, 'POST', '/family-pass/checkout', plan ? { plan } : undefined); return call2(fam.token, 'POST', `/family-pass/checkout/${c.body.url.split('/').pop()}`); };
+    const f1 = await reg('anna@fam.se', { ref_code: 'nordicrelo' });
+    const f2 = await reg('bo@fam.se', { ref_code: 'NORDICRELO' });
+    const f3 = await reg('cleo@fam.se');
+    assert.equal((await buy(f1)).body.paid, true);
+    let lines = db2.prepare('SELECT kind, amount_cents, ref FROM partner_commissions WHERE user_id = ? ORDER BY id').all(member.user_id);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].amount_cents, Math.round(7900 * 0.25 * 1.08)); // 25% of €79 in US cents
+    await buy(f1, 'month'); // her second pass also counts, in her first 12 months
+    await buy(f3);
+    await buy(f2);
+    lines = db2.prepare('SELECT kind, amount_cents, ref FROM partner_commissions WHERE user_id = ? ORDER BY id').all(member.user_id);
+    assert.deepEqual(lines.map((l) => l.ref.split(':')[0]), ['pass', 'pass', 'pass', 'families']);
+    assert.equal(lines.at(-1).amount_cents, 25000);
+
+    // Her page: families by code, and this month's numbers. Lines wait for the admin's approval.
+    r = await call2(grace, 'GET', '/pipeline/families');
+    assert.equal(r.body.new_paying_families, 2);
+    const row = r.body.codes.find((c) => c.code === 'NORDICRELO');
+    assert.equal(row.families_joined, 2);
+    assert.equal(row.families_paying, 2);
+    assert.equal(r.body.earned_cents, lines.reduce((s, l) => s + l.amount_cents, 0));
+    assert.equal((await call2(admin, 'GET', `/pipeline/families?user=${member.user_id}`)).body.codes.length, 1);
+    const lead2 = (await call2(grace, 'GET', `/pipeline/leads/${lead.id}`)).body;
+    assert.equal(lead2.progress.families_paying, 2);
+    const pay = (await call2(admin, 'GET', '/pipeline/pay')).body;
+    assert.equal(pay.to_approve.length, 4);
+  } finally { srv.close(); }
+});

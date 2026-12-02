@@ -3936,7 +3936,7 @@ async function adminAmbassadors(head, id, qs) {
 // Agencies and partners from first research to active, worked by the admin and partner managers (staff accounts that
 // see only this). Staff pages are in English, like the admin.
 const STAGE_LABEL = { target: 'To contact', contacted: 'Contacted', replied: 'Replied', meeting: 'Meeting', agreement: 'Agreement sent', signed: 'Signed', active: 'Active', declined: 'Declined' };
-const LEAD_KIND = { host: 'Host agency', sending: 'Sending agency', sponsor: 'Sponsor', other: 'Other partner' };
+const LEAD_KIND = { host: 'Host agency', sending: 'Sending agency', sponsor: 'Sponsor', employer: 'Employer', relocation: 'Relocation or expat firm', school: 'International school', other: 'Other partner' };
 const ACT_KIND = { note: '📝 Note', email: '✉️ Email sent', reply: '↩️ They replied', call: '📞 Call', meeting: '📅 Meeting booked', stage: '➡️' };
 const opts = (obj, sel, blank) => (blank != null ? `<option value="">${esc(blank)}</option>` : '') + Object.entries(obj).map(([k, v]) => `<option value="${esc(k)}" ${String(k) === String(sel ?? '') ? 'selected' : ''}>${esc(v)}</option>`).join('');
 const stageChip = (s) => `<span class="chip ${s === 'active' || s === 'signed' ? 'ok' : s === 'declined' ? 'warn' : ''}">${STAGE_LABEL[s] || s}</span>`;
@@ -3946,13 +3946,14 @@ const toCents = (v) => (v == null ? '' : (v / 100).toFixed(2).replace(/\.00$/, '
 views.pipeline = async ([tab = 'today', id], qs) => {
   if (!isStaff()) return go('#/');
   const admin = me.user.role === 'admin';
-  const tabs = { today: 'Today', leads: 'All partners', import: 'Import', report: 'Weekly report', pay: admin ? 'Pay & team' : 'Your pay', ...(admin ? { hiring: 'Hiring' } : {}) };
+  const tabs = { today: 'Today', leads: 'All partners', families: 'Families', import: 'Import', report: 'Weekly report', pay: admin ? 'Pay & team' : 'Your pay', ...(admin ? { hiring: 'Hiring' } : {}) };
   const head = `${admin ? adminShell(tab === 'hiring' ? 'hiring' : 'pipeline') : ''}<h1>Partnerships</h1><div class="row" style="margin-bottom:16px">${Object.entries(tabs).map(([k, v]) =>
     `<a class="btn ${k === tab || (tab === 'lead' && k === 'leads') ? '' : 'ghost'} sm" href="#/pipeline/${k}">${v}</a>`).join('')}</div>`;
   if (tab === 'lead') return pipelineLead(head, id);
   if (tab === 'import') return pipelineImport(head);
   if (tab === 'report') return pipelineReport(head, qs);
   if (tab === 'pay') return pipelinePay(head, qs);
+  if (tab === 'families') return pipelineFamilies(head, qs);
   if (tab === 'hiring' && admin) return pipelineHiring(head, id, qs);
   const owner = qs.get('owner') ?? (admin ? '' : 'me');
   const p = await api(`/pipeline?${new URLSearchParams({ ...(qs.get('stage') ? { stage: qs.get('stage') } : {}), ...(qs.get('q') ? { q: qs.get('q') } : {}), ...(owner ? { owner } : {}) })}`);
@@ -4035,11 +4036,20 @@ async function pipelineLead(head, id) {
         <div class="field"><label>Their objection or pain point</label><input name="objection" value="${esc(l.objection)}" placeholder="For example: we already have our own matching system"></div></div>
       <div class="form-grid"><div class="field"><label>Signed agreement (link to the PDF)</label><input name="agreement_url" value="${esc(l.agreement_url)}"></div>
         <div class="field"><label>&nbsp;</label><label class="check"><input type="checkbox" name="onboarding_done" ${l.onboarding_done ? 'checked' : ''}> Onboarding call done</label></div></div>
-      <div class="form-grid"><div class="field"><label>Their agency code (for activation)</label><select name="ambassador_id">${opts(Object.fromEntries(p.codes.map((c) => [c.id, `${c.name} (${c.code})`])), l.ambassador_id, '—')}</select></div>
+      <div class="form-grid"><div class="field"><label>Their code (for activation)</label><select name="ambassador_id">${opts(Object.fromEntries(p.codes.map((c) => [c.id, `${c.name} (${c.code})`])), l.ambassador_id, '—')}</select></div>
         <div class="field"><label>Their referral offer (host agencies and sponsors)</label><select name="offer_id">${opts(Object.fromEntries(p.offers.map((o) => [o.id, o.name])), l.offer_id, '—')}</select></div></div>
       <div class="field"><label>Notes</label><textarea name="notes" rows="3">${esc(l.notes)}</textarea></div>
       <button class="btn sm">Save</button></form>
+    <div class="card"><h3>Their code</h3>${pr.code ? `<div class="row" style="align-items:flex-start;gap:16px">
+        <img src="/api/pipeline/leads/${l.id}/qr.svg" alt="QR code for ${esc(pr.code)}" style="width:140px;height:140px;border:1px solid var(--line, #e5e5e5);border-radius:8px">
+        <div style="flex:1;min-width:220px"><p>Code <code>${esc(pr.code)}</code>${pr.gift_days ? ` gives their families ${pr.gift_days} free days of the Family Pass` : ''}. Families who join with it count for this partner's owner.</p>
+          <p><input readonly value="${esc(pr.link)}" onclick="this.select()"></p>
+          <p class="row"><button type="button" class="btn ghost sm" id="copyLink">Copy link</button><a class="btn ghost sm" href="/api/pipeline/leads/${l.id}/qr.svg" download="PairMundo-${esc(pr.code)}.svg">⬇ QR code</a></p>
+          <p class="muted small">${pr.families_joined} famil${pr.families_joined === 1 ? 'y' : 'ies'} joined with it, ${pr.families_paying} bought a Family Pass.</p></div></div>`
+      : `<p>Give this partner their own link and QR code to share with their families. Families who join with it get free days of the Family Pass, and count for the owner of this partner.</p>
+        <button type="button" class="btn sm" id="makeCode">Make their code</button>`}</div>
     ${pr.code || l.offer_id ? `<div class="card"><h3>Activation</h3><p>${l.kind === 'sending' ? `🎓 ${pr.aupairs} of ${p.activation.sending_aupairs} au pairs joined with code <code>${esc(pr.code)}</code>.`
+      : ['employer', 'relocation', 'school'].includes(l.kind) ? `👪 ${pr.families_paying} famil${pr.families_paying === 1 ? 'y' : 'ies'} who joined with their code bought a Family Pass (the first one activates them).`
       : `🧳 ${pr.placements + pr.referrals} referred au pair${pr.placements + pr.referrals === 1 ? '' : 's'} started.`} ${l.stage === 'active' ? '<strong>Active.</strong>' : l.stage === 'signed' ? 'It becomes active automatically when this is reached.' : ''}</p></div>` : ''}
     <div class="card table-wrap"><h3>History</h3><table>${l.activity.map((a) => `<tr><td class="small muted" style="white-space:nowrap">${fmtTime(a.created_at)}</td><td>${ACT_KIND[a.kind] || ''} ${esc(a.body)}</td><td class="small muted">${esc(a.user_name || 'PairMundo')}</td></tr>`).join('')}</table></div>
     ${l.commissions.length ? `<div class="card table-wrap"><h3>Commission</h3><table>${l.commissions.map((c) => `<tr><td>${esc(c.note || c.kind)}</td><td>${esc(c.user_name)}</td><td>${usd(c.amount_cents)}</td><td class="small">${c.paid_at ? 'Paid' : c.approved_at ? 'Approved' : 'To approve'}</td></tr>`).join('')}</table></div>` : ''}
@@ -4054,6 +4064,10 @@ async function pipelineLead(head, id) {
     e.preventDefault();
     try { await api(`/pipeline/leads/${l.id}/activity`, { method: 'POST', body: formData(e.target) }); toast('Logged'); route(); } catch (err) { toast(err.message); }
   };
+  const make = document.getElementById('makeCode');
+  if (make) make.onclick = async () => { try { const c = await api(`/pipeline/leads/${l.id}/code`, { method: 'POST' }); toast(`Code ${c.code} made`); route(); } catch (err) { toast(err.message); } };
+  const copy = document.getElementById('copyLink');
+  if (copy) copy.onclick = async () => { try { await navigator.clipboard.writeText(pr.link); toast('Link copied'); } catch { toast(pr.link); } };
   const del = document.getElementById('leadDel');
   if (del) del.onclick = async () => {
     if (!confirm(`Delete ${l.name} and its history?`)) return;
@@ -4095,6 +4109,33 @@ async function pipelineReport(head, qs) {
   document.getElementById('copyRep').onclick = async () => { try { await navigator.clipboard.writeText(r.text); } catch { document.getElementById('repText').select(); document.execCommand('copy'); } toast('Copied'); };
 }
 
+// Families brought in through each code: who joined, who paid for a pass, placements started and what it earned.
+async function pipelineFamilies(head, qs) {
+  const admin = me.user.role === 'admin';
+  const month = qs.get('month') || new Date().toISOString().slice(0, 7);
+  const d = await api(`/pipeline/families?${new URLSearchParams({ month, ...(qs.get('user') ? { user: qs.get('user') } : {}) })}`);
+  const r = d.rates;
+  const bonus = r?.bonus_families ? Math.min(100, Math.round((d.new_paying_families / r.bonus_families) * 100)) : null;
+  const sel = (k, v) => go(`#/pipeline/families?${new URLSearchParams({ month, ...(d.user_id ? { user: d.user_id } : {}), [k]: v })}`);
+  render(`${head}<div class="spread"><form class="row"><label>Month</label><input type="month" id="famMonth" value="${esc(month)}" style="width:auto">
+      ${admin && d.team?.length ? `<select id="famUser" style="width:auto">${opts(Object.fromEntries(d.team.map((t) => [t.user_id, t.name])), d.user_id)}</select>` : ''}</form></div>
+    ${!d.user_id ? '<div class="empty">No one on the team yet.</div>' : `
+    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr));margin-bottom:16px">
+      <div class="card" style="margin:0"><div class="muted small">New paying families</div><div style="font-size:1.8rem;font-weight:800">${d.new_paying_families}</div></div>
+      <div class="card" style="margin:0"><div class="muted small">Placements started</div><div style="font-size:1.8rem;font-weight:800">${d.starts}</div></div>
+      <div class="card" style="margin:0"><div class="muted small">Earned on families</div><div style="font-size:1.8rem;font-weight:800">${usd(d.earned_cents)}</div></div></div>
+    ${bonus != null ? `<div class="card"><div class="spread"><strong>Monthly bonus: ${usd(r.bonus_cents)} at ${r.bonus_families} new paying families</strong><span>${d.new_paying_families} of ${r.bonus_families}</span></div>
+      <div style="height:10px;border-radius:5px;background:var(--line, #e5e5e5);margin-top:8px"><div style="height:10px;border-radius:5px;width:${bonus}%;background:var(--brand, #3b5bdb)"></div></div></div>` : ''}
+    <div class="card table-wrap"><h3>By code</h3><table><tr><th>Partner</th><th>Code</th><th>Joined</th><th>Paying</th><th>Started</th><th>Earned (${esc(month)})</th><th>Earned in all</th></tr>
+      ${d.codes.map((c) => `<tr><td>${c.lead_id ? `<a href="#/pipeline/lead/${c.lead_id}">${esc(c.name)}</a>` : esc(c.name)}${c.stage ? ` ${stageChip(c.stage)}` : ''}</td><td><code>${esc(c.code)}</code></td>
+        <td>${c.families_joined}</td><td>${c.families_paying}</td><td>${c.starts}</td><td>${usd(c.earned_month_cents)}</td><td>${usd(c.earned_cents)}</td></tr>`).join('')
+        || '<tr><td colspan="7" class="muted">No codes yet. Open a partner and press "Make their code".</td></tr>'}</table>
+      <p class="muted small">${r?.pass_pct ? `You earn ${r.pass_pct}% of every Family Pass a family who joined with one of these codes buys, in their first ${r.share_months} months${r.start_cents ? `, and ${usd(r.start_cents)} when their au pair starts` : ''}. ` : ''}Pay lines appear under ${admin ? 'Pay & team' : 'Your pay'} and are paid once Badji approves them.</p></div>`}`);
+  document.getElementById('famMonth').onchange = (e) => sel('month', e.target.value);
+  const u = document.getElementById('famUser');
+  if (u) u.onchange = (e) => sel('user', e.target.value);
+}
+
 async function pipelinePay(head, qs) {
   const admin = me.user.role === 'admin';
   const month = qs.get('month') || new Date().toISOString().slice(0, 7);
@@ -4102,7 +4143,9 @@ async function pipelinePay(head, qs) {
   const kindLabel = { signed: 'Signed partner', activated: 'Activated partner', revenue: 'Revenue share', bonus: 'Bonus', adjustment: 'Adjustment' };
   const stmt = (s) => `<div class="card table-wrap"><div class="spread"><h3>${esc(s.name)} · ${esc(month)}</h3>
       ${admin ? `<button class="btn sm" data-paid="${s.user_id}" ${s.unpaid_cents ? '' : 'disabled'}>Mark ${usd(s.unpaid_cents)} as paid</button>` : ''}</div>
-    ${s.rates ? `<p class="muted small">Rates: ${usd(s.rates.base_cents)} base a month, ${usd(s.rates.signed_cents)} per signed partner, ${usd(s.rates.activated_cents)} per activated partner, ${s.rates.revshare_pct}% revenue share in a partner's first year. Quarterly bonus progress: ${s.quarter_activated} activated this quarter.</p>` : ''}
+    ${s.rates ? `<p class="muted small">Rates: ${[`${usd(s.rates.base_cents)} base a month`, s.rates.signed_cents && `${usd(s.rates.signed_cents)} per signed partner`, s.rates.activated_cents && `${usd(s.rates.activated_cents)} per activated partner`,
+      s.rates.revshare_pct && `${s.rates.revshare_pct}% revenue share in a partner's first year`, s.rates.pass_pct && `${s.rates.pass_pct}% of every Family Pass your families buy in their first ${s.rates.share_months} months`,
+      s.rates.start_cents && `${usd(s.rates.start_cents)} per placement started`, s.rates.bonus_cents && s.rates.bonus_families && `${usd(s.rates.bonus_cents)} bonus in a month with ${s.rates.bonus_families}+ new paying families`].filter(Boolean).join(', ')}.${s.rates.activated_cents ? ` Quarterly bonus progress: ${s.quarter_activated} activated this quarter.` : ''}</p>` : ''}
     <table><tr><td>Base</td><td></td><td>${usd(s.base_cents)}</td><td class="small">${s.base_paid ? 'Paid' : ''}</td></tr>
     ${s.lines.map((c) => `<tr><td>${kindLabel[c.kind]}</td><td class="small">${esc(c.note || c.lead_name || '')}</td><td>${usd(c.amount_cents)}</td><td class="small">${c.paid_at ? 'Paid' : c.approved_at ? 'Approved' : 'To approve'}
       ${admin && !c.paid_at && ['revenue', 'bonus', 'adjustment'].includes(c.kind) ? ` <a href="#" data-del-line="${c.id}">remove</a>` : ''}</td></tr>`).join('')}
@@ -4118,15 +4161,19 @@ async function pipelinePay(head, qs) {
         <div class="field"><label>What</label><select name="kind">${opts({ revenue: 'Revenue share', bonus: 'Quarterly bonus', adjustment: 'Correction (can be negative)' }, 'revenue')}</select></div></div>
       <div class="form-grid"><div class="field"><label>Amount (US$)</label><input name="amount" inputmode="decimal" required></div>
         <div class="field"><label>Note</label><input name="note" placeholder="7% of €100 placement fee, Agency X"></div></div><button class="btn sm">Add</button></form>
-    <div class="card table-wrap"><h3>Team</h3><table><tr><th>Name</th><th>Base / month</th><th>Per signed</th><th>Per activated</th><th>Revenue share %</th><th>Active</th><th></th></tr>
+    <div class="card table-wrap"><h3>Team</h3><table><tr><th>Name</th><th>Base / month</th><th>Per signed</th><th>Per activated</th><th>Revenue share %</th><th>Family Pass %</th><th>Per start</th><th>Bonus: families / US$</th><th>Active</th><th></th></tr>
       ${d.team.map((t) => `<tr data-team="${t.user_id}"><td>${esc(t.name)}<div class="muted small">${esc(t.email)}</div></td>
         <td><input name="base" value="${toCents(t.base_cents)}" size="6"></td><td><input name="signed" value="${toCents(t.signed_cents)}" size="5"></td><td><input name="activated" value="${toCents(t.activated_cents)}" size="5"></td>
-        <td><input name="revshare_pct" value="${t.revshare_pct}" size="4"></td><td><input type="checkbox" name="active" ${t.active ? 'checked' : ''}></td><td><button class="btn ghost sm" data-save-team="${t.user_id}">Save</button></td></tr>`).join('')
-      || '<tr><td colspan="7" class="muted">Nobody yet.</td></tr>'}</table><p class="muted small">New rates apply to what is earned from now on. Unticking Active signs them out and stops their login.</p></div>
+        <td><input name="revshare_pct" value="${t.revshare_pct}" size="4"></td><td><input name="pass_pct" value="${t.pass_pct ?? 0}" size="4"></td><td><input name="start" value="${toCents(t.start_cents ?? 0)}" size="4"></td>
+        <td><input name="bonus_families" value="${t.bonus_families ?? 0}" size="3"> / <input name="bonus" value="${toCents(t.bonus_cents ?? 0)}" size="4"></td><td><input type="checkbox" name="active" ${t.active ? 'checked' : ''}></td><td><button class="btn ghost sm" data-save-team="${t.user_id}">Save</button></td></tr>`).join('')
+      || '<tr><td colspan="10" class="muted">Nobody yet.</td></tr>'}</table><p class="muted small">New rates apply to what is earned from now on. Unticking Active signs them out and stops their login.</p></div>
     <form class="card" id="teamNew"><h3>Add a partner manager</h3><p class="muted small">They get an account that sees only Partnerships and their pay, and an email explaining how to set their password.</p>
       <div class="form-grid"><div class="field"><label>Name</label><input name="name" required></div><div class="field"><label>Work email</label><input name="email" type="email" required></div></div>
       <div class="form-grid"><div class="field"><label>Base a month (US$)</label><input name="base" value="400"></div><div class="field"><label>Per signed partner (US$)</label><input name="signed" value="40"></div></div>
       <div class="form-grid"><div class="field"><label>Per activated partner (US$)</label><input name="activated" value="80"></div><div class="field"><label>Revenue share (%)</label><input name="revshare_pct" value="7"></div></div>
+      <p class="muted small">For a Family Growth Lead, set the partner amounts to 0 and pay on families instead (25%, US$20, 40 families and US$250 to start).</p>
+      <div class="form-grid"><div class="field"><label>Share of each Family Pass their families buy (%)</label><input name="pass_pct" value="0"></div><div class="field"><label>Per placement started (US$)</label><input name="start" value="0"></div></div>
+      <div class="form-grid"><div class="field"><label>Monthly bonus from this many new paying families</label><input name="bonus_families" value="0"></div><div class="field"><label>Monthly bonus (US$)</label><input name="bonus" value="0"></div></div>
       <button class="btn sm">Add and send the invite</button></form>` : ''}`);
   document.querySelector('#payMonth input').onchange = (e) => go(`#/pipeline/pay?month=${e.target.value}`);
   const run = async (fn, msg) => { try { await fn(); toast(msg); route(); } catch (err) { toast(err.message); } };
@@ -4137,7 +4184,8 @@ async function pipelinePay(head, qs) {
   document.querySelectorAll('[data-del-line]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); if (confirm('Remove this line?')) run(() => api(`/pipeline/pay/lines/${a.dataset.delLine}`, { method: 'DELETE' }), 'Removed'); }; });
   document.querySelectorAll('[data-save-team]').forEach((b) => { b.onclick = () => {
     const tr_ = b.closest('tr'); const v = (n) => tr_.querySelector(`[name=${n}]`);
-    run(() => api(`/pipeline/team/${b.dataset.saveTeam}`, { method: 'PUT', body: { base: v('base').value, signed: v('signed').value, activated: v('activated').value, revshare_pct: v('revshare_pct').value, active: v('active').checked } }), 'Saved');
+    run(() => api(`/pipeline/team/${b.dataset.saveTeam}`, { method: 'PUT', body: { base: v('base').value, signed: v('signed').value, activated: v('activated').value, revshare_pct: v('revshare_pct').value,
+      pass_pct: v('pass_pct').value, start: v('start').value, bonus_families: v('bonus_families').value, bonus: v('bonus').value, active: v('active').checked } }), 'Saved');
   }; });
   const line = document.getElementById('lineNew');
   if (line) line.onsubmit = (e) => { e.preventDefault(); run(() => api('/pipeline/pay/lines', { method: 'POST', body: formData(e.target) }), 'Added'); };
