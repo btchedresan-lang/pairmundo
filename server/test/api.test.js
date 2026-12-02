@@ -3002,7 +3002,7 @@ test('hiring: job page, application with CV, test task, interview on PairMundo v
   const slug = 'family-growth-lead';
 
   const open = (await call(null, 'GET', '/jobs')).body.jobs;
-  assert.ok(open.some((j) => j.slug === slug && /Family Growth Lead/.test(j.title) && j.countries.includes('ES')));
+  assert.ok(open.some((j) => j.slug === slug && /Family Growth Lead, Stockholm/.test(j.title) && j.country === 'SE'));
   let r = await call(null, 'GET', `/jobs/${slug}`);
   assert.equal(r.status, 200);
   assert.match(r.body.title, /Family Growth Lead/);
@@ -3015,14 +3015,14 @@ test('hiring: job page, application with CV, test task, interview on PairMundo v
   assert.equal((await call(null, 'GET', '/jobs/nope')).status, 404);
 
   const pdf = `data:application/pdf;base64,${Buffer.from('%PDF-1.4 test cv').toString('base64')}`;
-  const form = { name: 'Maria Santos', email: 'Maria@cand.test', country: 'es', years_b2b: 3, hours_ok: true, languages: 'English, Tagalog',
+  const form = { name: 'Maria Santos', email: 'Maria@cand.test', country: 'se', years_b2b: 3, hours_ok: true, languages: 'English, Tagalog',
     video_url: 'https://loom.com/share/abc', campaign_answer: 'I emailed 800 HR managers for a SaaS client over 6 weeks. Reply rate went from 2% to 7% after I shortened the first email and added a one-line case study. Booked 34 meetings.',
     objection_answer: 'Understood. PairMundo is not another system to run: your au pairs keep working with you, and families find them through us for free.', cv: pdf };
   assert.equal((await call(null, 'POST', `/jobs/${slug}/apply`, { ...form, cv: 'data:application/pdf;base64,aGVsbG8=' })).status, 400);
   assert.equal((await call(null, 'POST', `/jobs/${slug}/apply`, { ...form, campaign_answer: '' })).status, 400);
   r = await call(null, 'POST', `/jobs/${slug}/apply`, { ...form, country: 'us' });
   assert.equal(r.status, 400);
-  assert.match(r.body.error, /only open to people living in Europe/);
+  assert.match(r.body.error, /only open to people living in the Stockholm area/);
   r = await call(null, 'POST', `/jobs/${slug}/apply`, form);
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.match(outbox.at(-1).text, /\nBadji\nCo-founder & Partnerships, PairMundo/);
@@ -3088,7 +3088,7 @@ test('careers: the ambassador role links to sign-up, and flyer distributors appl
     campaign_answer: 'Täby and Danderyd, near where I live.', objection_answer: 'Weekends and Wednesday afternoons. I delivered newspapers for a year.' };
   assert.equal((await call(null, 'POST', '/jobs/flyer-distributor/apply', { ...form, phone: '' })).status, 400);
   assert.equal((await call(null, 'POST', '/jobs/flyer-distributor/apply', { ...form, country: 'ph' })).status, 400);
-  assert.deepEqual(jobs.filter((j) => !j.locations).map((j) => j.country || j.region), ['Europe', 'CO', 'SE']); // one market each; the Community Manager role lists cities instead
+  assert.deepEqual(jobs.filter((j) => !j.locations).map((j) => j.country), ['SE', 'CO', 'SE']); // one market each; the Community Manager role lists cities instead
   r = await call(null, 'POST', '/jobs/flyer-distributor/apply', form);
   assert.equal(r.status, 201, JSON.stringify(r.body));
   const id = testDb.prepare("SELECT id FROM job_applications WHERE email = 'erik@flyer.test'").get().id;
