@@ -35,6 +35,8 @@ export default function Placement() {
         <T h2 style={{ flex: 1 }}>{tr('{aupair} with {family}', { aupair: p.aupair.name, family: p.family.name })}</T><Chip label={statusLabel(p.status)} tone={statusTone(p.status)} />
       </View>
       {error ? <Alert level="error" text={error} /> : null}
+      {/* Confirmed, but contact details wait for the agency's placement fee (server: placements.fee_hold). */}
+      {p.contacts_locked ? <Alert level="info" text={`🔒 ${tr("Your placement is confirmed. Contact details unlock in a moment, as soon as the agency has finished its part. We'll let you both know.")}`} /> : null}
       <Card>
         {[[tr('Country'), cname(p.country)], [tr('Visa route'), p.program?.visa || tr('Check local rules')], [tr('Dates'), `${fmtDate(p.start_date)} – ${fmtDate(p.end_date)}`],
           [tr('Hours / week'), p.weekly_hours], [tr('Pocket money'), tr('{amount} / month', { amount: `${p.pocket_money} ${p.program?.currency || ''}`.trim() })],

@@ -97,9 +97,16 @@ Ambassadors who accepted the agreement get a **Set up payouts** button on their 
 
 Until then, pay ambassadors yourself from the payout sheet and press **Mark as paid**, as before.
 
-## Agency billing (Closed Loop)
+## Agency billing
 
-Agencies with a Closed Loop see their plan on their agency page: free during their pilot, then €129 a month (€97 for the first 12 months for agencies that joined by `AGENCY_FOUNDING_UNTIL`, default 2026-12-31), plus €75 for each au pair who starts with one of their families. **Set up payment** opens Stripe Checkout; a pilot still running becomes a free trial, so the card is only charged once the pilot ends. **Manage billing and invoices** opens Stripe's billing portal. Stay fees go onto the agency's next invoice by themselves, and you can waive one on the agency's admin page.
+What an agency pays depends on its "Works as" answer (`server/billing.js` `AGENCY_PLAN`):
+
+- **Sending agencies** (only send au pairs): free to list, no card to start. €100 for each of their au pairs placed.
+- **Host agencies and agencies working both ways** (or any agency with a Closed Loop): €129 a month (€97 for the first 12 months for agencies that joined by `AGENCY_FOUNDING_UNTIL`, default 2026-12-31), with their first 3 months free (or their pilot, if you set one). The plan includes the Family Pass for their families. Plus €75 for each au pair placed with one of their families. No fee during the free months. If they never start the plan, nothing is locked: their families buy their own Family Pass.
+
+**Payment comes before contact details.** Members can't share phone numbers, emails or links in chat until they confirm a placement together. When a placement that brings an agency fee is confirmed, contact details (and full names) stay locked until the fee is charged to the agency's saved card; then both members are told they're unlocked. A sending agency is asked to add a card (**Add a card** on its agency page, Stripe's setup page, nothing charged) when its first placement is confirmed; a host agency's plan card is used. A declined card or a missing one keeps the placement locked and tells the agency. To unlock one by hand, waive its fee on the agency's admin page. Without `AGENCY_BILLING=stripe`, nothing is held and you invoice agencies yourself.
+
+**Set up payment** / **Start free months** on the agency page opens Stripe Checkout; the free months become a Stripe trial. **Manage billing and invoices** opens Stripe's billing portal. Each placement fee is its own paid Stripe invoice, so the agency gets a receipt. If a confirmed placement is cancelled before the stay starts, its fee is refunded; if Stripe refuses, you're notified to refund it there.
 
 1. In Render → Environment, set `AGENCY_BILLING` to `stripe` (uses the same `STRIPE_SECRET_KEY`).
 2. Add the events `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted` to the Stripe webhook at `https://pairmundo.com/api/stripe/webhook`.
