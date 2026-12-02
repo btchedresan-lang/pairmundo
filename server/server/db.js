@@ -1007,6 +1007,9 @@ export function openDb(file = process.env.DB_FILE || 'data/aupair.db') {
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'ref_code')) db.exec('ALTER TABLE users ADD COLUMN ref_code TEXT');
   if (!db.prepare('PRAGMA table_info(waitlist)').all().some((c) => c.name === 'ref_code')) db.exec('ALTER TABLE waitlist ADD COLUMN ref_code TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS users_ref_code ON users(ref_code)');
+  // When the account got its onboarding email (welcomeEmail in mailer.js). Accounts made before it existed count as
+  // welcomed, so only new accounts get one.
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'welcomed_at')) db.exec("ALTER TABLE users ADD COLUMN welcomed_at TEXT; UPDATE users SET welcomed_at = datetime('now')");
   // Free days of the pass a code gives the families who sign up with it.
   if (!db.prepare('PRAGMA table_info(ambassadors)').all().some((c) => c.name === 'gift_days')) db.exec('ALTER TABLE ambassadors ADD COLUMN gift_days INTEGER NOT NULL DEFAULT 0');
   // Partner agencies use the same codes: their au pairs are tagged to them, and families see the agency on the profile.

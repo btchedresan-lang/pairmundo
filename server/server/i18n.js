@@ -502,7 +502,58 @@ export const DICT = {
     de: "{name} kommt zu {title}.", pt: "{name} vai a {title}." },
   "{title} was cancelled.": {
     es: "{title} se ha cancelado.", fr: "{title} a été annulé.",
-    de: "{title} wurde abgesagt.", pt: "{title} foi cancelado." },
+    de: "{title} wurde abgesagt.", pt: "{title} foi cancelado." },  // The onboarding email every new au pair and family gets (mailer.js welcomeEmail).
+  "Welcome to {app}! Let's find your host family": {
+    es: "¡Bienvenido/a a {app}! Vamos a encontrar tu familia anfitriona", fr: "Bienvenue sur {app} ! Trouvons votre famille d'accueil",
+    de: "Willkommen bei {app}! Lass uns deine Gastfamilie finden", pt: "Boas-vindas ao {app}! Vamos encontrar sua família anfitriã" },
+  "Welcome to {app}! Let's find your au pair": {
+    es: "¡Bienvenidos a {app}! Vamos a encontrar vuestro au pair", fr: "Bienvenue sur {app} ! Trouvons votre au pair",
+    de: "Willkommen bei {app}! Lasst uns euer Au-pair finden", pt: "Boas-vindas ao {app}! Vamos encontrar seu au pair" },
+  "Hi {name},": {
+    es: "Hola, {name}:", fr: "Bonjour {name},",
+    de: "Hallo {name},", pt: "Olá, {name}," },
+  "Hi!": {
+    es: "¡Hola!", fr: "Bonjour !",
+    de: "Hallo!", pt: "Olá!" },
+  "Welcome to {app}! Your account is ready. Three quick steps and you can start matching:": {
+    es: "¡Bienvenido/a a {app}! Tu cuenta está lista. Tres pasos rápidos y podrás empezar a hacer match:", fr: "Bienvenue sur {app} ! Votre compte est prêt. Trois étapes rapides et vous pouvez commencer à matcher :",
+    de: "Willkommen bei {app}! Dein Konto ist bereit. Drei schnelle Schritte, und du kannst loslegen:", pt: "Boas-vindas ao {app}! Sua conta está pronta. Três passos rápidos e você já pode começar a dar match:" },
+  "Add a smiling photo and a few lines about yourself. Families can only like au pairs with a photo and a few words.": {
+    es: "Añade una foto sonriente y unas líneas sobre ti. Las familias solo pueden dar like a au pairs con foto y unas palabras.", fr: "Ajoutez une photo souriante et quelques lignes sur vous. Les familles ne peuvent liker que les au pairs avec une photo et quelques mots.",
+    de: "Füge ein Foto mit einem Lächeln und ein paar Zeilen über dich hinzu. Familien können nur Au-pairs mit Foto und ein paar Worten liken.", pt: "Adicione uma foto sorrindo e algumas linhas sobre você. As famílias só podem curtir au pairs com foto e algumas palavras." },
+  "Tell families about your childcare experience, your languages and when you can start.": {
+    es: "Cuéntales a las familias tu experiencia cuidando niños, tus idiomas y cuándo puedes empezar.", fr: "Parlez aux familles de votre expérience avec les enfants, de vos langues et de la date à laquelle vous pouvez commencer.",
+    de: "Erzähl den Familien von deiner Erfahrung mit Kindern, deinen Sprachen und wann du anfangen kannst.", pt: "Conte às famílias sobre sua experiência com crianças, seus idiomas e quando você pode começar." },
+  "Swipe through host families. When you like each other, it's a match and you can chat.": {
+    es: "Desliza entre familias anfitrionas. Cuando os gustáis mutuamente, es un match y podéis chatear.", fr: "Parcourez les familles d'accueil. Quand vous vous likez mutuellement, c'est un match et vous pouvez discuter.",
+    de: "Swipe durch Gastfamilien. Wenn ihr euch gegenseitig mögt, ist es ein Match und ihr könnt chatten.", pt: "Deslize pelas famílias anfitriãs. Quando vocês se curtem, é um match e vocês podem conversar." },
+  "Add a photo of your family and a few lines about your home and the help you need. Au pairs can only like families with a photo and a few words.": {
+    es: "Añadid una foto de vuestra familia y unas líneas sobre vuestro hogar y la ayuda que necesitáis. Los au pairs solo pueden dar like a familias con foto y unas palabras.", fr: "Ajoutez une photo de votre famille et quelques lignes sur votre foyer et l'aide dont vous avez besoin. Les au pairs ne peuvent liker que les familles avec une photo et quelques mots.",
+    de: "Fügt ein Foto eurer Familie und ein paar Zeilen über euer Zuhause und die Hilfe, die ihr braucht, hinzu. Au-pairs können nur Familien mit Foto und ein paar Worten liken.", pt: "Adicione uma foto da sua família e algumas linhas sobre sua casa e a ajuda de que precisa. Os au pairs só podem curtir famílias com foto e algumas palavras." },
+  "Tell au pairs when you'd like them to start, the languages you speak and the weekly hours.": {
+    es: "Contad a los au pairs cuándo os gustaría que empezaran, los idiomas que habláis y las horas semanales.", fr: "Indiquez aux au pairs quand vous aimeriez qu'ils commencent, les langues que vous parlez et les heures par semaine.",
+    de: "Sagt den Au-pairs, wann sie anfangen sollen, welche Sprachen ihr sprecht und wie viele Stunden pro Woche es sind.", pt: "Conte aos au pairs quando você gostaria que começassem, os idiomas que vocês falam e as horas semanais." },
+  "Swipe through au pairs. When you like each other, it's a match and you can chat.": {
+    es: "Desliza entre au pairs. Cuando os gustáis mutuamente, es un match y podéis chatear.", fr: "Parcourez les au pairs. Quand vous vous likez mutuellement, c'est un match et vous pouvez discuter.",
+    de: "Swipt durch Au-pairs. Wenn ihr euch gegenseitig mögt, ist es ein Match und ihr könnt chatten.", pt: "Deslize pelos au pairs. Quando vocês se curtem, é um match e vocês podem conversar." },
+  "Profiles with a few photos get the most likes.": {
+    es: "Los perfiles con varias fotos reciben más likes.", fr: "Les profils avec plusieurs photos reçoivent le plus de likes.",
+    de: "Profile mit ein paar Fotos bekommen die meisten Likes.", pt: "Perfis com algumas fotos recebem mais curtidas." },
+  "For your safety, keep your chats on {app} until you have met on a video call.": {
+    es: "Por tu seguridad, mantén las conversaciones en {app} hasta que os hayáis visto en una videollamada.", fr: "Pour votre sécurité, gardez vos échanges sur {app} jusqu'à ce que vous vous soyez vus en appel vidéo.",
+    de: "Zu deiner Sicherheit: Bleib mit deinen Chats auf {app}, bis ihr euch per Videoanruf gesehen habt.", pt: "Para sua segurança, mantenha as conversas no {app} até vocês se verem por videochamada." },
+  "Welcome aboard,": {
+    es: "Bienvenido/a a bordo,", fr: "Bienvenue à bord,",
+    de: "Willkommen an Bord,", pt: "Boas-vindas a bordo," },
+  "Welcome aboard 🎉": {
+    es: "Bienvenido/a a bordo 🎉", fr: "Bienvenue à bord 🎉",
+    de: "Willkommen an Bord 🎉", pt: "Boas-vindas a bordo 🎉" },
+  "Co-founder & Partnerships, {app}": {
+    es: "Cofundador y Alianzas, {app}", fr: "Cofondateur et Partenariats, {app}",
+    de: "Mitgründer & Partnerschaften, {app}", pt: "Cofundador e Parcerias, {app}" },
+  "You got this email because you created a {app} account.": {
+    es: "Recibes este email porque has creado una cuenta en {app}.", fr: "Vous recevez cet e-mail car vous avez créé un compte {app}.",
+    de: "Du bekommst diese E-Mail, weil du ein {app}-Konto erstellt hast.", pt: "Você recebeu este e-mail porque criou uma conta no {app}." },
 };
 
 // Swedish lives in its own file, keyed by the same English text.

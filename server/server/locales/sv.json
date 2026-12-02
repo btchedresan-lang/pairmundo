@@ -167,5 +167,22 @@
   "{title} was cancelled.": "{title} är inställd.",
   "Your placement is confirmed. Next: read and sign the au pair agreement together.": "Er vistelse är bekräftad. Nästa steg: läs och skriv under au pair-avtalet tillsammans.",
   "Your au pair agreement is signed by both of you. Next: work through your checklist.": "Ni har båda skrivit under au pair-avtalet. Nästa steg: gå igenom din checklista.",
-  "Thanks for your interest in {app}!\n\nThe {live} app is out now: {store}\n\nWe'll email you the day the {soon} app is ready. You can also sign up and start matching on the website today. This link opens the sign-up page with your email filled in: {signup}\n\nTo leave the list, open this link: {link}": "Tack för ditt intresse för {app}!\n\nAppen för {live} finns nu: {store}\n\nVi mejlar dig samma dag som appen för {soon} är klar. Du kan också registrera dig och börja matcha på webbplatsen redan i dag. Den här länken öppnar registreringen med din mejladress redan ifylld: {signup}\n\nFör att lämna listan, öppna den här länken: {link}"
+  "Thanks for your interest in {app}!\n\nThe {live} app is out now: {store}\n\nWe'll email you the day the {soon} app is ready. You can also sign up and start matching on the website today. This link opens the sign-up page with your email filled in: {signup}\n\nTo leave the list, open this link: {link}": "Tack för ditt intresse för {app}!\n\nAppen för {live} finns nu: {store}\n\nVi mejlar dig samma dag som appen för {soon} är klar. Du kan också registrera dig och börja matcha på webbplatsen redan i dag. Den här länken öppnar registreringen med din mejladress redan ifylld: {signup}\n\nFör att lämna listan, öppna den här länken: {link}",
+  "Welcome to {app}! Let's find your host family": "Välkommen till {app}! Nu hittar vi din värdfamilj",
+  "Welcome to {app}! Let's find your au pair": "Välkommen till {app}! Nu hittar vi er au pair",
+  "Hi {name},": "Hej {name}!",
+  "Hi!": "Hej!",
+  "Welcome to {app}! Your account is ready. Three quick steps and you can start matching:": "Välkommen till {app}! Ditt konto är klart. Tre snabba steg, sedan kan du börja matcha:",
+  "Add a smiling photo and a few lines about yourself. Families can only like au pairs with a photo and a few words.": "Lägg till ett glatt foto och några rader om dig själv. Familjer kan bara gilla au pairer som har ett foto och några ord.",
+  "Tell families about your childcare experience, your languages and when you can start.": "Berätta för familjerna om din erfarenhet av barnpassning, dina språk och när du kan börja.",
+  "Swipe through host families. When you like each other, it's a match and you can chat.": "Svep bland värdfamiljer. När ni gillar varandra blir det en match och ni kan chatta.",
+  "Add a photo of your family and a few lines about your home and the help you need. Au pairs can only like families with a photo and a few words.": "Lägg till ett foto på er familj och några rader om ert hem och vilken hjälp ni behöver. Au pairer kan bara gilla familjer som har ett foto och några ord.",
+  "Tell au pairs when you'd like them to start, the languages you speak and the weekly hours.": "Berätta för au pairerna när ni vill att de ska börja, vilka språk ni talar och hur många timmar i veckan det gäller.",
+  "Swipe through au pairs. When you like each other, it's a match and you can chat.": "Svep bland au pairer. När ni gillar varandra blir det en match och ni kan chatta.",
+  "Profiles with a few photos get the most likes.": "Profiler med några foton får flest gillningar.",
+  "For your safety, keep your chats on {app} until you have met on a video call.": "För din säkerhet: håll era chattar på {app} tills ni har träffats i ett videosamtal.",
+  "Welcome aboard,": "Välkommen ombord,",
+  "Welcome aboard 🎉": "Välkommen ombord 🎉",
+  "Co-founder & Partnerships, {app}": "Medgrundare & partnerskap, {app}",
+  "You got this email because you created a {app} account.": "Du får det här mejlet eftersom du har skapat ett konto på {app}."
 }
