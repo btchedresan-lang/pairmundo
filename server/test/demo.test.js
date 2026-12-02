@@ -108,6 +108,22 @@ test('demo: logins are restored, and the demo world is rebuilt after a reviewer 
   assert.equal(ensureDemoAccounts(db, { password: '' }), 'off');
 });
 
+test('demo: the review family still sees the paywall while the Family Pass is off for everyone else', async () => {
+  delete process.env.FAMILY_PASS;
+  try {
+    const t = await login(DEMO_LOGINS.family2);
+    const pass = (await call(t, 'GET', '/family-pass')).body;
+    assert.equal(pass.required, true);
+    assert.equal(pass.active, false);
+    assert.equal(pass.plans.length, 3);
+    assert.equal(pass.rematch.can_buy, true);
+    assert.equal((await call(t, 'GET', '/likes')).body.locked, true);
+    // A real family is not locked out.
+    const r = await call(null, 'POST', '/auth/register', { email: 'free-family@test.io', password: 'password123', role: 'family', name: 'Free Family', country: 'US' });
+    if (r.body.token) assert.equal((await call(r.body.token, 'GET', '/family-pass')).body.required, false);
+  } finally { process.env.FAMILY_PASS = 'on'; }
+});
+
 test('a failed in-app purchase is logged on the server', async () => {
   const t = await login(DEMO_LOGINS.family2);
   const logged = [];

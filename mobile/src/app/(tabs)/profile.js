@@ -181,7 +181,8 @@ export default function MyProfile() {
 
       {isAp ? <MyReferences /> : null}
 
-      {me.pass?.required || me.pass?.active || saved ? (
+      {/* Every family sees the Family Pass here, so the in-app purchases are always one tap from the Profile tab. */}
+      {me.user.role === 'family' ? (
         <Pressable onPress={() => router.push('/family-pass')}>
           <Card style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
             <Text style={{ fontSize: 28 }}>🏡</Text>
