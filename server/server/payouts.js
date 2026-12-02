@@ -16,7 +16,7 @@ function form(obj, prefix = '', out = new URLSearchParams()) {
 }
 
 export function createPayouts({ secretKey = process.env.STRIPE_SECRET_KEY, mode = process.env.PARTNER_PAYOUTS || process.env.FLYER_PAYOUTS, currency = process.env.FLYER_PAYOUT_CURRENCY || 'sek',
-  platformCountry = process.env.STRIPE_PLATFORM_COUNTRY || 'SE', fetchImpl = fetch } = {}) {
+  platformCountry = process.env.STRIPE_PLATFORM_COUNTRY || 'US', fetchImpl = fetch } = {}) {
   if (!secretKey || mode !== 'stripe') return null;
   const call = async (method, path, body, idempotencyKey) => {
     const res = await fetchImpl(`${API}${path}`, {
@@ -30,6 +30,9 @@ export function createPayouts({ secretKey = process.env.STRIPE_SECRET_KEY, mode 
   };
   return {
     currency,
+    // Flyer distributors are paid in kronor, so their automatic payouts need FLYER_PAYOUTS=stripe of their own;
+    // PARTNER_PAYOUTS alone pays ambassadors their US-dollar rewards.
+    flyers: process.env.FLYER_PAYOUTS === 'stripe',
     /** A new connected account for a distributor, able to receive transfers. Returns its id. */
     async createAccount({ email, country, name, ambassadorId, what = 'Flyer delivery' }) {
       const c = String(country || platformCountry).toUpperCase();
