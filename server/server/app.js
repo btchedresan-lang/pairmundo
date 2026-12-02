@@ -574,9 +574,11 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
   // after the admin approves a count, when their account becomes ready, when the admin presses Pay now, and every hour
   // (which picks up family bonuses and retries a payout that failed, say because the Stripe balance was short).
   /** Sends a distributor everything they're owed. Returns the payout, or null when there's nothing to send or no account. */
+  // Flyer pay is in kronor: it needs FLYER_PAYOUTS=stripe, not just PARTNER_PAYOUTS (a test's stand-in has no flag).
+  const flyerPayouts = () => !!payouts && payouts.flyers !== false;
   const payDistributor = async (amb, { notifyFailure = true } = {}) => {
     const a = db.prepare('SELECT * FROM ambassadors WHERE id = ?').get(amb.id);
-    if (!payouts || a?.kind !== 'distributor' || !a.stripe_account || !a.payouts_ready) return null;
+    if (!flyerPayouts() || a?.kind !== 'distributor' || !a.stripe_account || !a.payouts_ready) return null;
     syncFlyerBonuses(a);
     // A payout left half-sent (the server stopped mid-transfer) is sent again first, under the same key, so Stripe
     // makes it once either way.
@@ -622,14 +624,14 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     if (ready) db.prepare('UPDATE ambassadors SET payouts_ready = 1 WHERE id = ?').run(a.id);
     return ready;
   };
-  const payoutInfo = (a) => ({ enabled: !!payouts, started: !!a.stripe_account, ready: !!a.payouts_ready });
+  const payoutInfo = (a) => ({ enabled: flyerPayouts(), started: !!a.stripe_account, ready: !!a.payouts_ready });
   // Self-serve agencies and ambassadors: sign-up, extra logins, the agreement, reward payouts and agency billing.
   const partners = mountPartners(api, { db, tx, json, wrap, requireAuth, requireRole, HttpError, str, normEmail, notify, publicBase: () => publicBase(), payouts, billing,
     referralCode, getUser, refreshPayoutAccount: (a) => refreshPayoutAccount(a), AMBASSADOR_REWARDS });
   // Hourly: pay every ready distributor what's owed, quietly (the admin hears about a failure at most once a day each).
   app.sendRewardPayouts = () => partners.sendRewardPayouts();
   app.sendFlyerPayouts = async () => {
-    if (!payouts) return;
+    if (!flyerPayouts()) return;
     for (const a of db.prepare("SELECT * FROM ambassadors WHERE kind = 'distributor' AND active = 1 AND stripe_account IS NOT NULL").all()) {
       if (!a.payouts_ready && !(await refreshPayoutAccount(a))) continue;
       const failedToday = db.prepare("SELECT 1 FROM flyer_payouts WHERE ambassador_id = ? AND status = 'failed' AND created_at >= datetime('now', '-1 day')").get(a.id);
@@ -3262,7 +3264,7 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
   // takes their bank details and ID.
   api.post('/me/ambassador/payouts', requireAuth, wrap(async (req) => {
     const a = partners.payee(req.user);
-    if (!payouts) throw bad('Automatic payouts are not switched on yet.');
+    if (!payouts || (a.kind === 'distributor' && !flyerPayouts())) throw bad('Automatic payouts are not switched on yet.');
     let account = a.stripe_account;
     if (!account) {
       account = await payouts.createAccount({ email: req.user.email, country: a.country || req.user.country, name: a.name, ambassadorId: a.id,
@@ -3734,7 +3736,7 @@ PairMundo` }, { image: CONTACT_IMAGE, alt: 'Chat safely on PairMundo', base: pub
   // Send a distributor what they're owed now (family bonuses, or a payout that failed), instead of waiting for the hour.
   api.post('/admin/ambassadors/:id/payout', requireRole('admin'), wrap(async (req) => {
     const a = adminAmbassador(req.params.id, null, false);
-    if (!payouts) throw bad('Automatic payouts are off. Set FLYER_PAYOUTS=stripe on the server (see DEPLOY.md).');
+    if (!flyerPayouts()) throw bad('Automatic payouts are off. Set FLYER_PAYOUTS=stripe on the server (see DEPLOY.md).');
     if (!a.stripe_account) throw bad("They haven't set up their payout account yet. They do it from their pay page.");
     if (!(await refreshPayoutAccount(a))) throw bad("Their payout account isn't ready yet: Stripe is still waiting for their details.");
     const payout = await payDistributor(a);
