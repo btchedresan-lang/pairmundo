@@ -1310,8 +1310,6 @@
   "Free to list. Pay only when you place. You get your agency code straight away: your au pairs and families join with it, and your page shows how they are doing.": "Kostenlos eintragen. Du zahlst nur, wenn du vermittelst. Du bekommst deinen Agenturcode sofort: Deine Au-pairs und Familien melden sich damit an, und deine Seite zeigt, wie es bei ihnen läuft.",
   "What you pay": "Was du zahlst",
   "Free to list. Pay only when you place.": "Kostenlos eintragen. Du zahlst nur, wenn du vermittelst.",
-  "No monthly fee, no card needed. Add as many au pairs as you like.": "Keine Monatsgebühr, keine Karte nötig. Füge so viele Au-pairs hinzu, wie du willst.",
-  "{fee} for each of your au pairs placed with a family, once both sides confirm the placement in the app. Stripe emails you the invoice.": "{fee} für jedes deiner Au-pairs, das bei einer Familie vermittelt wird, sobald beide Seiten die Vermittlung in der App bestätigen. Stripe schickt dir die Rechnung per E-Mail.",
   "If the stay is cancelled before it starts, you pay nothing.": "Wird der Aufenthalt vor Beginn abgesagt, zahlst du nichts.",
   "Your monthly plan": "Dein Monatsplan",
   "Your families get the Family Pass included, so they don't pay PairMundo.": "Deine Familien bekommen den Family Pass inklusive und zahlen PairMundo nichts.",
@@ -1325,7 +1323,6 @@
   "Free to list. €100 per placement.": "Kostenlos eintragen. 100 € pro Vermittlung.",
   "3 months free, then €129 a month.": "3 Monate gratis, dann 129 € im Monat.",
   "The host plan. Nothing extra.": "Der Gastfamilien-Plan. Nichts extra.",
-  "No monthly fee, no card. You pay €100 only when both sides confirm a placement in the app, and nothing if the stay is cancelled before it starts.": "Keine Monatsgebühr, keine Karte. Du zahlst 100 € nur, wenn beide Seiten eine Vermittlung in der App bestätigen, und nichts, wenn der Aufenthalt vor Beginn abgesagt wird.",
   "After 3 free months: €129 a month (€97 in year one for founding partners). Your families get the Family Pass included, and you set your own price to them. €75 per au pair placed.": "Nach 3 Gratismonaten: 129 € im Monat (97 € im ersten Jahr für Gründungspartner). Deine Familien bekommen den Family Pass inklusive, und deinen Preis für sie legst du selbst fest. 75 € pro vermitteltem Au-pair.",
   "You pay the host plan once. No extra fee for the au pairs you send.": "Du zahlst den Gastfamilien-Plan nur einmal. Keine Extragebühr für die Au-pairs, die du schickst.",
   "Sending agency": "Entsendeagentur",
@@ -1347,5 +1344,15 @@
   "When a family and an au pair agree on a stay. Both confirm it in the app, then sign the au pair agreement. Agency fees are counted at this moment.": "Wenn sich eine Familie und ein Au-pair auf einen Aufenthalt einigen. Beide bestätigen ihn in der App und unterschreiben dann die Vereinbarung. Agenturgebühren zählen ab diesem Moment.",
   "Your own code, like SUNRISE. Au pairs and families who sign up with it are linked to your agency and show up on your page.": "Dein eigener Code, z. B. SUNRISE. Au-pairs und Familien, die sich damit anmelden, gehören zu deiner Agentur und erscheinen auf deiner Seite.",
   "Agencies that join PairMundo by 31 December 2026. They pay €97 a month instead of €129 for their first 12 months.": "Agenturen, die bis zum 31. Dezember 2026 zu PairMundo kommen. Sie zahlen in den ersten 12 Monaten 97 € statt 129 € im Monat.",
-  "Your own closed space on PairMundo: you approve your families, and contact details stay hidden in chats until a placement is confirmed.": "Dein eigener geschlossener Bereich auf PairMundo: Du gibst deine Familien frei, und Kontaktdaten bleiben in Chats verborgen, bis eine Vermittlung bestätigt ist."
+  "Your own closed space on PairMundo: you approve your families, and contact details stay hidden in chats until a placement is confirmed.": "Dein eigener geschlossener Bereich auf PairMundo: Du gibst deine Familien frei, und Kontaktdaten bleiben in Chats verborgen, bis eine Vermittlung bestätigt ist.",
+  "Your placement is confirmed. Contact details unlock in a moment, as soon as the agency has finished its part. We'll let you both know.": "Eure Vermittlung ist bestätigt. Kontaktdaten werden gleich freigeschaltet, sobald die Agentur ihren Teil erledigt hat. Wir sagen euch beiden Bescheid.",
+  "No monthly fee, no card to start. You add a card when your first placement comes up, and pay €100 only when both sides confirm a placement in the app. Nothing if the stay is cancelled before it starts.": "Keine Monatsgebühr, keine Karte zum Start. Du hinterlegst eine Karte bei deiner ersten Vermittlung und zahlst 100 € nur, wenn beide Seiten eine Vermittlung in der App bestätigen. Nichts, wenn der Aufenthalt vor Beginn abgesagt wird.",
+  "No monthly fee, no card to start. Add as many au pairs as you like.": "Keine Monatsgebühr, keine Karte zum Start. Füge so viele Au-pairs hinzu, wie du willst.",
+  "{fee} for each of your au pairs placed with a family, charged to your card once both sides confirm the placement in the app.": "{fee} für jedes deiner Au-pairs, das bei einer Familie vermittelt wird, von deiner Karte abgebucht, sobald beide Seiten die Vermittlung in der App bestätigen.",
+  "A family and one of your au pairs confirmed a placement. Add your card so they can share contact details.": "Eine Familie und eines deiner Au-pairs haben eine Vermittlung bestätigt. Hinterlege deine Karte, damit sie Kontaktdaten teilen können.",
+  "Your card is saved. It is charged only when a placement is confirmed.": "Deine Karte ist gespeichert. Sie wird nur belastet, wenn eine Vermittlung bestätigt ist.",
+  "Add a card before your first placement. Nothing is charged now. Family and au pair can share contact details once the fee is paid.": "Hinterlege vor deiner ersten Vermittlung eine Karte. Jetzt wird nichts abgebucht. Familie und Au-pair können Kontaktdaten teilen, sobald die Gebühr bezahlt ist.",
+  "Add a card": "Karte hinterlegen",
+  "Thank you! Your card is saved.": "Danke! Deine Karte ist gespeichert.",
+  "A placement fee is waiting for your card. The family and au pair can share contact details once it is paid. Check your card under Manage billing.": "Eine Vermittlungsgebühr wartet auf deine Karte. Familie und Au-pair können Kontaktdaten teilen, sobald sie bezahlt ist. Prüfe deine Karte unter Abrechnung verwalten."
 }

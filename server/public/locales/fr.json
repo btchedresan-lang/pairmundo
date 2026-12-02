@@ -1310,8 +1310,6 @@
   "Free to list. Pay only when you place. You get your agency code straight away: your au pairs and families join with it, and your page shows how they are doing.": "Inscription gratuite. Vous payez seulement quand vous placez. Vous recevez votre code d'agence tout de suite : vos au pairs et vos familles s'inscrivent avec, et votre page montre où ils en sont.",
   "What you pay": "Ce que vous payez",
   "Free to list. Pay only when you place.": "Inscription gratuite. Vous payez seulement quand vous placez.",
-  "No monthly fee, no card needed. Add as many au pairs as you like.": "Pas d'abonnement, pas de carte. Ajoutez autant d'au pairs que vous voulez.",
-  "{fee} for each of your au pairs placed with a family, once both sides confirm the placement in the app. Stripe emails you the invoice.": "{fee} pour chacun de vos au pairs placé dans une famille, une fois que les deux confirment le placement dans l'application. Stripe vous envoie la facture par e-mail.",
   "If the stay is cancelled before it starts, you pay nothing.": "Si le séjour est annulé avant de commencer, vous ne payez rien.",
   "Your monthly plan": "Votre abonnement mensuel",
   "Your families get the Family Pass included, so they don't pay PairMundo.": "Le Family Pass est inclus pour vos familles : elles ne paient rien à PairMundo.",
@@ -1325,7 +1323,6 @@
   "Free to list. €100 per placement.": "Inscription gratuite. 100 € par placement.",
   "3 months free, then €129 a month.": "3 mois gratuits, puis 129 € par mois.",
   "The host plan. Nothing extra.": "L'offre familles d'accueil. Rien de plus.",
-  "No monthly fee, no card. You pay €100 only when both sides confirm a placement in the app, and nothing if the stay is cancelled before it starts.": "Pas d'abonnement, pas de carte. Vous payez 100 € seulement quand les deux confirment un placement dans l'application, et rien si le séjour est annulé avant de commencer.",
   "After 3 free months: €129 a month (€97 in year one for founding partners). Your families get the Family Pass included, and you set your own price to them. €75 per au pair placed.": "Après 3 mois gratuits : 129 € par mois (97 € la première année pour les partenaires fondateurs). Le Family Pass est inclus pour vos familles, et vous fixez votre propre prix. 75 € par au pair placé.",
   "You pay the host plan once. No extra fee for the au pairs you send.": "Vous payez l'offre familles d'accueil une seule fois. Aucun frais en plus pour les au pairs que vous envoyez.",
   "Sending agency": "Agence d'envoi",
@@ -1347,5 +1344,15 @@
   "When a family and an au pair agree on a stay. Both confirm it in the app, then sign the au pair agreement. Agency fees are counted at this moment.": "Quand une famille et un au pair se mettent d'accord sur un séjour. Les deux le confirment dans l'application, puis signent l'accord. Les frais d'agence comptent à ce moment.",
   "Your own code, like SUNRISE. Au pairs and families who sign up with it are linked to your agency and show up on your page.": "Votre propre code, comme SUNRISE. Les au pairs et familles qui s'inscrivent avec sont liés à votre agence et apparaissent sur votre page.",
   "Agencies that join PairMundo by 31 December 2026. They pay €97 a month instead of €129 for their first 12 months.": "Les agences qui rejoignent PairMundo d'ici le 31 décembre 2026. Elles paient 97 € par mois au lieu de 129 € pendant leurs 12 premiers mois.",
-  "Your own closed space on PairMundo: you approve your families, and contact details stay hidden in chats until a placement is confirmed.": "Votre propre espace fermé sur PairMundo : vous validez vos familles, et les coordonnées restent masquées dans les chats jusqu'à la confirmation du placement."
+  "Your own closed space on PairMundo: you approve your families, and contact details stay hidden in chats until a placement is confirmed.": "Votre propre espace fermé sur PairMundo : vous validez vos familles, et les coordonnées restent masquées dans les chats jusqu'à la confirmation du placement.",
+  "Your placement is confirmed. Contact details unlock in a moment, as soon as the agency has finished its part. We'll let you both know.": "Votre placement est confirmé. Les coordonnées se débloquent dans un instant, dès que l'agence a terminé sa part. Nous vous préviendrons tous les deux.",
+  "No monthly fee, no card to start. You add a card when your first placement comes up, and pay €100 only when both sides confirm a placement in the app. Nothing if the stay is cancelled before it starts.": "Pas d'abonnement, pas de carte pour commencer. Vous ajoutez une carte à votre premier placement et payez 100 € seulement quand les deux confirment un placement dans l'application. Rien si le séjour est annulé avant de commencer.",
+  "No monthly fee, no card to start. Add as many au pairs as you like.": "Pas d'abonnement, pas de carte pour commencer. Ajoutez autant d'au pairs que vous voulez.",
+  "{fee} for each of your au pairs placed with a family, charged to your card once both sides confirm the placement in the app.": "{fee} pour chacun de vos au pairs placé dans une famille, débités de votre carte une fois que les deux confirment le placement dans l'application.",
+  "A family and one of your au pairs confirmed a placement. Add your card so they can share contact details.": "Une famille et l'un de vos au pairs ont confirmé un placement. Ajoutez votre carte pour qu'ils puissent échanger leurs coordonnées.",
+  "Your card is saved. It is charged only when a placement is confirmed.": "Votre carte est enregistrée. Elle n'est débitée que lorsqu'un placement est confirmé.",
+  "Add a card before your first placement. Nothing is charged now. Family and au pair can share contact details once the fee is paid.": "Ajoutez une carte avant votre premier placement. Rien n'est débité maintenant. Famille et au pair peuvent échanger leurs coordonnées une fois les frais payés.",
+  "Add a card": "Ajouter une carte",
+  "Thank you! Your card is saved.": "Merci ! Votre carte est enregistrée.",
+  "A placement fee is waiting for your card. The family and au pair can share contact details once it is paid. Check your card under Manage billing.": "Des frais de placement attendent votre carte. La famille et l'au pair pourront échanger leurs coordonnées une fois payés. Vérifiez votre carte dans Gérer la facturation."
 }

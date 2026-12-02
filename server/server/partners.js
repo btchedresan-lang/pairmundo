@@ -322,9 +322,11 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
   const planView = (a) => {
     const side = sideOf(a);
     if (!side) return { needed: false };
-    if (side === 'sending') return { needed: false, side, enabled: !!billing, plan: AGENCY_PLAN, charges: chargesOf(a) };
+    if (side === 'sending') return { needed: false, side, enabled: !!billing, plan: AGENCY_PLAN, charges: chargesOf(a), card: !!a.card_saved, can_manage: !!a.stripe_customer,
+      waiting: chargesOf(a).filter((c) => ['pending', 'failed'].includes(c.status)).length };
     return { needed: true, side, enabled: !!billing, status: a.plan_status || null, subscribed: PAYING.includes(a.plan_status), pilot_until: a.pilot_until || null,
-      in_pilot: inPilot(a), free_until: freeUntil(a), founding: founding(a), plan: AGENCY_PLAN, charges: chargesOf(a), can_manage: !!a.stripe_customer };
+      in_pilot: inPilot(a), free_until: freeUntil(a), founding: founding(a), plan: AGENCY_PLAN, charges: chargesOf(a), can_manage: !!a.stripe_customer,
+      waiting: chargesOf(a).filter((c) => ['pending', 'failed'].includes(c.status)).length };
   };
   const mainAgency = (user) => {
     const a = partnerOf(user.id);
@@ -369,53 +371,101 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
     if (!a.stripe_customer) throw bad('Set up your plan first.');
     return { url: await billing.portal(a.stripe_customer, `${publicBase()}/#/agency`) };
   }));
-  /** Sends fees that waited to Stripe: a host agency's go on its plan's next invoice (once it has one), a sending
-   *  agency's each get their own invoice, emailed by Stripe. */
+  /** Charges fees that are waiting to the agency's saved card, then unlocks contact details on placements that are
+   *  paid. Without a card, the fee waits and the agency is asked to add one. */
   const billPending = async (a) => {
     if (!billing) return;
-    const sending = sideOf(a) === 'sending';
-    if (!sending && !a.stripe_customer) return;
-    for (const c of db.prepare("SELECT * FROM agency_charges WHERE ambassador_id = ? AND status IN ('pending', 'failed')").all(a.id)) {
+    const waiting = db.prepare("SELECT * FROM agency_charges WHERE ambassador_id = ? AND status IN ('pending', 'failed')").all(a.id);
+    if (!waiting.length) return;
+    let card = false;
+    try { card = !!a.stripe_customer && await billing.hasCard(a.stripe_customer, PAYING.includes(a.plan_status) ? a.plan_subscription : null); } catch { card = false; }
+    if (card && !a.card_saved) db.prepare('UPDATE ambassadors SET card_saved = 1 WHERE id = ?').run(a.id);
+    for (const c of waiting) {
+      if (!card) {
+        db.prepare("UPDATE agency_charges SET status = 'pending', error = 'Waiting for a card' WHERE id = ?").run(c.id);
+        continue;
+      }
       try {
-        const o = { customer: await customerOf(a), amount: c.amount_cents, currency: c.currency, description: c.description, metadata: { agency_charge_id: String(c.id) } };
-        const item = sending ? await billing.invoice(o) : await billing.charge(o);
-        db.prepare("UPDATE agency_charges SET status = 'billed', invoice_item = ?, error = NULL WHERE id = ?").run(item, c.id);
+        const inv = await billing.chargeNow({ customer: a.stripe_customer, amount: c.amount_cents, currency: c.currency, description: c.description, metadata: { agency_charge_id: String(c.id) } });
+        db.prepare("UPDATE agency_charges SET status = 'paid', invoice_item = ?, error = NULL WHERE id = ?").run(inv, c.id);
       } catch (e) {
         db.prepare("UPDATE agency_charges SET status = 'failed', error = ? WHERE id = ?").run(String(e.message).slice(0, 300), c.id);
       }
     }
+    const left = db.prepare("SELECT COUNT(*) n FROM agency_charges WHERE ambassador_id = ? AND status IN ('pending', 'failed')").get(a.id).n;
+    if (left && a.user_id) {
+      notify(a.user_id, 'agency', card ? "Your card was declined for a placement fee. Update it under Manage billing so the family and au pair can share contact details."
+        : 'A placement with your agency was just confirmed. Add a card on your agency page so the family and au pair can share contact details. You pay only for confirmed placements.', {}, '#/agency');
+    }
+    for (const c of waiting) if (c.placement_id) releaseIfPaid(c.placement_id);
+  };
+  /** Unlocks contact details on a held placement once none of its fees are waiting. */
+  const releaseIfPaid = (placementId) => {
+    const p = db.prepare('SELECT * FROM placements WHERE id = ?').get(placementId);
+    if (!p?.fee_hold) return;
+    if (db.prepare("SELECT 1 FROM agency_charges WHERE placement_id = ? AND status IN ('pending', 'failed')").get(p.id)) return;
+    db.prepare('UPDATE placements SET fee_hold = 0 WHERE id = ?').run(p.id);
+    for (const uid of [p.aupair_id, p.family_id]) notify(uid, 'placement', 'Contact details are now unlocked for your placement. You can share phone numbers and emails in your chat.', {}, `#/placements/${p.id}`);
   };
   const agencyByCode = (code) => (code ? db.prepare("SELECT * FROM ambassadors WHERE code = ? AND kind = 'agency' AND active = 1 AND demo = 0").get(code) : null);
   const firstName = (u) => u?.name?.split(/\s+/)[0] || 'au pair';
-  /** A placement was confirmed by both sides (or its stay started): the fees it brings, each charged once.
-   *  - The family's host agency, if it has a plan or a Closed Loop and its free months are over: per_start.
-   *  - The au pair's sending agency: sending_match. */
+  /** The fees a placement brings, as [agency, amount] pairs:
+   *  - the family's host agency, if it has a plan or a Closed Loop and its free months are over: per_start;
+   *  - the au pair's sending agency: sending_match. */
+  const feesFor = (p) => {
+    const fam = getUser(p.family_id);
+    const au = getUser(p.aupair_id);
+    const out = [];
+    const host = agencyByCode(fam?.ref_code);
+    if (host && sideOf(host) === 'host' && (loopOn(host) || PAYING.includes(host.plan_status)) && !inPilot(host) && host.plan_status !== 'trialing') out.push([host, AGENCY_PLAN.per_start]);
+    const sender = agencyByCode(au?.ref_code);
+    if (sender && sideOf(sender) === 'sending') out.push([sender, AGENCY_PLAN.sending_match]);
+    return out;
+  };
+  /** Whether confirming this placement waits for an agency fee before contact details unlock (only with card billing on). */
+  const holdsContacts = (p) => !!billing && feesFor(p).length > 0;
+  /** A placement was confirmed by both sides (or its stay started): each fee it brings is recorded once and charged. */
   const placementFees = async (p) => {
     const fam = getUser(p.family_id);
     const au = getUser(p.aupair_id);
     const add = db.prepare('INSERT OR IGNORE INTO agency_charges (ambassador_id, placement_id, amount_cents, currency, description) VALUES (?,?,?,?,?)');
     const what = `${firstName(au)} with ${fam?.name || 'a family'} (placement ${p.id})`;
-    const host = agencyByCode(fam?.ref_code);
-    if (host && sideOf(host) === 'host' && (loopOn(host) || PAYING.includes(host.plan_status)) && !inPilot(host) && host.plan_status !== 'trialing') {
-      add.run(host.id, p.id, AGENCY_PLAN.per_start, AGENCY_PLAN.currency, `Au pair placed: ${what}`);
-      await billPending(host);
+    for (const [a, amount] of feesFor(p)) {
+      add.run(a.id, p.id, amount, AGENCY_PLAN.currency, `Au pair placed: ${what}`);
+      await billPending(byId(a.id));
     }
-    const sender = agencyByCode(au?.ref_code);
-    if (sender && sideOf(sender) === 'sending') {
-      add.run(sender.id, p.id, AGENCY_PLAN.sending_match, AGENCY_PLAN.currency, `Au pair placed: ${what}`);
-      await billPending(sender);
-    }
+    releaseIfPaid(p.id);
   };
-  /** A confirmed placement was cancelled before the stay started: its fees go away, and come off Stripe where they can. */
+  // A sending agency saves its card on Stripe's page; nothing is charged until a placement is confirmed.
+  api.post('/me/agency/card', requireRole('agency'), wrap(async (req) => {
+    const a = mainAgency(req.user);
+    const customer = await customerOf(a);
+    const s = await billing.setupCard({ customer, ambassadorId: a.id, successUrl: `${publicBase()}/#/agency?card={CHECKOUT_SESSION_ID}`, cancelUrl: `${publicBase()}/#/agency` });
+    return { url: s.url };
+  }));
+  const cardSaved = async (a) => {
+    db.prepare('UPDATE ambassadors SET card_saved = 1 WHERE id = ?').run(a.id);
+    await billPending(byId(a.id));
+  };
+  api.post('/me/agency/card/:session', requireRole('agency'), wrap(async (req) => {
+    const a = mainAgency(req.user);
+    const r = await billing.saveCard(req.params.session).catch(() => null);
+    if (!r || r.ambassadorId !== a.id) throw notFound();
+    await cardSaved(a);
+    return ownView(byId(a.id), req.user);
+  }));
+  /** A confirmed placement was cancelled before the stay started: its fees go away, and paid ones are refunded. */
   const placementCancelled = async (p) => {
+    db.prepare('UPDATE placements SET fee_hold = 0 WHERE id = ?').run(p.id);
     for (const c of db.prepare("SELECT * FROM agency_charges WHERE placement_id = ? AND status != 'waived'").all(p.id)) {
       try {
-        if (c.status === 'billed' && billing && c.invoice_item) {
-          if (c.invoice_item.startsWith('in_')) await billing.voidInvoice(c.invoice_item); else await billing.uncharge(c.invoice_item);
+        if (billing && c.invoice_item && ['billed', 'paid'].includes(c.status)) {
+          if (c.status === 'paid') await billing.refundInvoice(c.invoice_item);
+          else if (c.invoice_item.startsWith('in_')) await billing.voidInvoice(c.invoice_item);
+          else await billing.uncharge(c.invoice_item);
         }
         db.prepare("UPDATE agency_charges SET status = 'waived', error = NULL WHERE id = ?").run(c.id);
       } catch (e) {
-        // Already paid or already invoiced: the admin refunds it in Stripe.
         db.prepare('UPDATE agency_charges SET error = ? WHERE id = ?').run(`Placement cancelled, but Stripe said: ${String(e.message).slice(0, 250)}. Refund it in Stripe.`, c.id);
         for (const adm of admins()) notify(adm.id, 'agency', 'A placement was cancelled before it started, but its agency fee could not be taken back in Stripe. Refund it there.', {}, `#/admin/ambassadors/${c.ambassador_id}`);
       }
@@ -427,6 +477,11 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
   const stripeEvent = async (event) => {
     const s = event.data?.object;
     if (!s) return;
+    if (event.type === 'checkout.session.completed' && s.metadata?.product === 'agency_card') {
+      const r = await billing.saveCard(s.id).catch(() => null);
+      const a = r && byId(r.ambassadorId);
+      if (a) await cardSaved(a);
+    }
     if (event.type === 'checkout.session.completed' && s.metadata?.product === 'agency_plan') {
       const a = byId(s.metadata.ambassador_id);
       if (a) await planStarted(a, { subscription: s.subscription, customer: s.customer });
@@ -520,8 +575,9 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
   api.post('/admin/agency-charges/:id/waive', requireRole('admin'), wrap((req) => {
     const c = db.prepare('SELECT * FROM agency_charges WHERE id = ?').get(Number(req.params.id));
     if (!c) throw notFound();
-    if (c.status === 'billed') throw bad('That fee is already on their Stripe invoice. Remove it in Stripe instead.');
+    if (['billed', 'paid'].includes(c.status)) throw bad('That fee is already with Stripe. Refund or remove it in Stripe instead.');
     db.prepare("UPDATE agency_charges SET status = 'waived' WHERE id = ?").run(c.id);
+    if (c.placement_id) releaseIfPaid(c.placement_id);
     return { ok: true };
   }));
   /** The extra the admin sees on one agency or ambassador. */
@@ -547,6 +603,6 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
     db.prepare('DELETE FROM ambassadors WHERE id = ?').run(own.id);
   };
 
-  return { partnerOf, pendingLogin, releaseAutoCode, signupFields, afterSignup, ownView, earns, payRewards, sendRewardPayouts, payee, placementFees, placementCancelled, coversPass, stripeEvent,
+  return { partnerOf, pendingLogin, releaseAutoCode, signupFields, afterSignup, ownView, earns, payRewards, sendRewardPayouts, payee, placementFees, placementCancelled, holdsContacts, coversPass, stripeEvent,
     waitingAccounts, adminView, pendingLogins, setPartnerLinked: (fn) => { partnerLinkedRef.fn = fn; } };
 }

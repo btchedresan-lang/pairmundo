@@ -114,6 +114,16 @@ export const DICT = {
   'Your Rematch Guarantee gave you {days} free days of the Family Pass to find your next au pair.': {
     es: 'Tu Garantía de Rematch te ha dado {days} días gratis del Family Pass para encontrar a tu próximo au pair.', fr: 'Votre Garantie Rematch vous offre {days} jours gratuits du Family Pass pour trouver votre prochain au pair.',
     de: 'Deine Rematch-Garantie schenkt dir {days} kostenlose Tage Family Pass, um dein nächstes Au-pair zu finden.', pt: 'Sua Garantia de Rematch deu a você {days} dias grátis do Family Pass para encontrar seu próximo au pair.' },
+  'Contact details are now unlocked for your placement. You can share phone numbers and emails in your chat.': {
+    es: 'Los datos de contacto ya están desbloqueados para tu colocación. Ya podéis compartir teléfonos y emails en el chat.', fr: 'Les coordonnées sont maintenant débloquées pour votre placement. Vous pouvez partager téléphones et e-mails dans le chat.',
+    de: 'Kontaktdaten sind für eure Vermittlung jetzt freigeschaltet. Ihr könnt im Chat Telefonnummern und E-Mails teilen.', pt: 'Os contatos agora estão liberados para a sua colocação. Vocês podem compartilhar telefones e e-mails no chat.',
+    sv: 'Kontaktuppgifter är nu upplåsta för er placering. Ni kan dela telefonnummer och mejl i chatten.' },
+  "Your placement is confirmed. Contact details unlock as soon as the agency has finished its part, and we'll let you both know. Please send this again then.": {
+    es: 'Vuestra colocación está confirmada. Los datos de contacto se desbloquean en cuanto la agencia termine su parte, y os avisaremos a los dos. Vuelve a enviarlo entonces.',
+    fr: "Votre placement est confirmé. Les coordonnées se débloquent dès que l'agence a terminé sa part, et nous vous préviendrons tous les deux. Renvoyez ce message à ce moment-là.",
+    de: 'Eure Vermittlung ist bestätigt. Kontaktdaten werden freigeschaltet, sobald die Agentur ihren Teil erledigt hat, und wir sagen euch beiden Bescheid. Schick es dann bitte noch einmal.',
+    pt: 'A colocação está confirmada. Os contatos são liberados assim que a agência terminar a parte dela, e avisaremos vocês dois. Envie de novo nesse momento.',
+    sv: 'Er placering är bekräftad. Kontaktuppgifter låses upp så snart byrån är klar med sin del, och vi meddelar er båda. Skicka det igen då.' },
   'Your Family Pass is active. You can now message au pairs and see who liked you.': {
     es: 'Tu Family Pass está activo. Ya puedes escribir a au pairs y ver a quién le gustas.', fr: 'Votre Family Pass est actif. Vous pouvez maintenant écrire aux au pairs et voir qui vous a liké.',
     de: 'Dein Family Pass ist aktiv. Du kannst jetzt Au-pairs schreiben und sehen, wer dich mag.', pt: 'Seu Family Pass está ativo. Agora você pode mandar mensagens para au pairs e ver quem curtiu você.' },
