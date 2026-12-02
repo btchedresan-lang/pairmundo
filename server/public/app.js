@@ -734,7 +734,68 @@ views.claim = async ([token]) => {
 // ---------- partner agencies ----------
 // Agencies get their own account: no profile, nobody sees it, and once PairMundo links it to the agency's code it
 // shows how the agency's au pairs are doing.
-const WORKS_AS = () => ({ sending: tr('We send au pairs abroad'), host: tr('We find host families'), both: tr('Both') });
+const WORKS_AS = () => ({ sending: tr('Sending agency'), host: tr('Host agency'), both: tr('Both') });
+const WORKS_AS_SUB = () => ({ sending: tr('We send au pairs abroad'), host: tr('We find host families'), both: tr('We send au pairs and find host families') });
+
+// ---------- glossary ----------
+// PairMundo's own words (sending agency, Family Pass, placement, ...) get a dotted underline on agency pages. Hovering
+// one shows what it means and moving away hides it; on a phone, tapping it shows it and tapping anywhere else hides it.
+const GLOSSARY = () => [
+  [[tr('sending agency'), tr('sending agencies')], tr("An agency in the au pair's home country. It finds and prepares au pairs and sends them abroad to a host family.")],
+  [[tr('host agency'), tr('host agencies')], tr("An agency in the family's country. It finds and checks host families, handles the contract and visa paperwork, and supports the family and au pair during the stay.")],
+  [[tr('Family Pass')], tr('What host families buy to message au pairs and see who liked them. Au pairs never pay.')],
+  [[tr('placement'), tr('placed')], tr('When a family and an au pair agree on a stay. Both confirm it in the app, then sign the au pair agreement. Agency fees are counted at this moment.')],
+  [[tr('agency code'), tr('your code')], tr('Your own code, like SUNRISE. Au pairs and families who sign up with it are linked to your agency and show up on your page.')],
+  [[tr('founding partner'), tr('founding partners')], tr('Agencies that join PairMundo by 31 December 2026. They pay €97 a month instead of €129 for their first 12 months.')],
+  [[tr('Closed Loop')], tr('Your own closed space on PairMundo: you approve your families, and contact details stay hidden in chats until a placement is confirmed.')],
+];
+/** Underlines the first use of each glossary word inside root. */
+function glossify(root) {
+  if (!root) return;
+  const esc2 = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const [names, tip] of GLOSSARY()) {
+    const re = new RegExp(`(^|[^\\p{L}])(${names.filter(Boolean).sort((a, b) => b.length - a.length).map(esc2).join('|')})(?![\\p{L}])`, 'iu');
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement.closest('.term, script, style, textarea, option, select, button, a, h1, .wa-tip, code, input')
+      ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const m = re.exec(n.nodeValue);
+      if (!m) continue;
+      const at = m.index + m[1].length;
+      const word = n.splitText(at);
+      word.splitText(m[2].length);
+      const span = document.createElement('span');
+      span.className = 'term'; span.tabIndex = 0; span.dataset.tip = tip; span.setAttribute('role', 'button'); span.setAttribute('aria-label', `${m[2]}: ${tip}`);
+      word.replaceWith(span); span.append(word);
+      break;
+    }
+  }
+}
+const termBubble = document.createElement('div');
+termBubble.className = 'term-bubble'; termBubble.setAttribute('role', 'tooltip'); termBubble.hidden = true;
+document.body.append(termBubble);
+let termPinned = null;
+const showTerm = (t) => {
+  termBubble.textContent = t.dataset.tip; termBubble.hidden = false;
+  const r = t.getBoundingClientRect(); const w = Math.min(280, window.innerWidth - 24);
+  termBubble.style.width = `${w}px`;
+  termBubble.style.left = `${Math.max(12, Math.min(r.left + r.width / 2 - w / 2, window.innerWidth - w - 12)) + window.scrollX}px`;
+  const below = r.bottom + 8 + termBubble.offsetHeight < window.innerHeight;
+  termBubble.style.top = `${(below ? r.bottom + 8 : r.top - 8 - termBubble.offsetHeight) + window.scrollY}px`;
+};
+const hideTerm = () => { termBubble.hidden = true; termPinned = null; };
+document.addEventListener('mouseover', (e) => { const t = e.target.closest?.('.term'); if (t && matchMedia('(hover: hover)').matches) showTerm(t); });
+document.addEventListener('mouseout', (e) => { const t = e.target.closest?.('.term'); if (t && !t.contains(e.relatedTarget) && termPinned !== t) termBubble.hidden = true; });
+document.addEventListener('focusin', (e) => { if (e.target.classList?.contains('term')) showTerm(e.target); });
+document.addEventListener('focusout', (e) => { if (e.target.classList?.contains('term') && termPinned !== e.target) termBubble.hidden = true; });
+document.addEventListener('click', (e) => {
+  const t = e.target.closest?.('.term');
+  if (!t) { if (!termBubble.hidden) hideTerm(); return; }
+  // A word inside an option explains itself without picking the option.
+  e.preventDefault();
+  if (termPinned === t) hideTerm(); else { termPinned = t; showTerm(t); }
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideTerm(); });
+window.addEventListener('hashchange', hideTerm);
 /** What each kind of agency pays, in one line (billing.js AGENCY_PLAN). */
 const WORKS_AS_PRICE = () => ({ sending: tr('No monthly fee, no card. You pay €100 only when both sides confirm a placement in the app, and nothing if the stay is cancelled before it starts.'),
   host: tr('After 3 free months: €129 a month (€97 in year one for founding partners). Your families get the Family Pass included, and you set your own price to them. €75 per au pair placed.'),
@@ -743,7 +804,7 @@ const WORKS_AS_PRICE = () => ({ sending: tr('No monthly fee, no card. You pay �
 const WORKS_AS_SHORT = () => ({ sending: tr('Free to list. €100 per placement.'), host: tr('3 months free, then €129 a month.'), both: tr('The host plan. Nothing extra.') });
 const worksAsPick = (current = '') => `<div class="field"><label>${tr('Your agency…')}</label>
   ${Object.entries(WORKS_AS()).map(([k, v]) => `<label class="check wa"><input type="radio" name="works_as" value="${k}" required ${current === k ? 'checked' : ''} aria-describedby="waTip-${k}">
-    <span>${v}<br><span class="muted small">${WORKS_AS_SHORT()[k]} <span class="wa-i" aria-hidden="true">ⓘ</span></span></span>
+    <span><strong>${v}</strong> <span class="muted">· ${WORKS_AS_SUB()[k]}</span><br><span class="muted small">${WORKS_AS_SHORT()[k]} <span class="wa-i" aria-hidden="true">ⓘ</span></span></span>
     <span class="wa-tip" role="tooltip" id="waTip-${k}">${WORKS_AS_PRICE()[k]}</span></label>`).join('')}</div>`;
 views['agency-signup'] = (_, query) => {
   if (me) return go('#/');
@@ -762,6 +823,7 @@ views['agency-signup'] = (_, query) => {
       <div id="err"></div><button class="btn" style="width:100%;margin-top:10px">${tr('Create agency account')}</button>
       <p class="muted small" style="text-align:center">${tr('By creating an account you agree to the {terms} and the {privacy}.', { terms: `<a href="/terms" target="_blank">${tr('Terms of Use')}</a>`, privacy: `<a href="/privacy" target="_blank">${tr('Privacy Policy')}</a>` })}</p></form></div>`);
   const f = document.getElementById('f');
+  glossify(f.closest('.card'));
   // Joining an existing agency doesn't need the side it works on: that's the agency's.
   f.join_code.oninput = () => f.querySelectorAll('[name=works_as]').forEach((r) => { r.required = !f.join_code.value.trim(); });
   f.onsubmit = async (e) => {
@@ -888,6 +950,7 @@ views.agency = async () => {
     toast(tr('Link copied'));
   }; });
   document.getElementById('app').insertAdjacentHTML('beforeend', agencyBillingCard(amb.billing, amb.owner) + partnerDetailsCard(amb) + agencyLoginsCard(amb));
+  glossify(document.getElementById('app'));
   wirePartnerPage(amb, () => views.agency());
   agencyMeetups(amb);
   const crit = document.getElementById('critForm');
