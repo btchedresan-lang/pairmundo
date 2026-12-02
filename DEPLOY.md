@@ -102,8 +102,7 @@ Until then, pay ambassadors yourself from the payout sheet and press **Mark as p
 Agencies with a Closed Loop see their plan on their agency page: free during their pilot, then €129 a month (€97 for the first 12 months for agencies that joined by `AGENCY_FOUNDING_UNTIL`, default 2026-12-31), plus €75 for each au pair who starts with one of their families. **Set up payment** opens Stripe Checkout; a pilot still running becomes a free trial, so the card is only charged once the pilot ends. **Manage billing and invoices** opens Stripe's billing portal. Stay fees go onto the agency's next invoice by themselves, and you can waive one on the agency's admin page.
 
 1. In Render → Environment, set `AGENCY_BILLING` to `stripe` (uses the same `STRIPE_SECRET_KEY`).
-2. In Stripe → Settings → Billing → Customer portal, save the portal settings once (allow updating the card, seeing invoices and cancelling).
-3. Add the events `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted` to the Stripe webhook at `https://pairmundo.com/api/stripe/webhook`.
+2. Add the events `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted` to the Stripe webhook at `https://pairmundo.com/api/stripe/webhook`.
 
 ## Family Pass
 

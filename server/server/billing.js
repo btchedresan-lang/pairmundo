@@ -1,8 +1,8 @@
 // What partner agencies pay PairMundo, through Stripe: the Closed Loop plan as a monthly subscription the agency starts
 // on Stripe's own checkout page (card details stay with Stripe), the per-stay fee added to its next invoice, and
 // Stripe's billing portal where the agency changes its card, downloads invoices or cancels.
-// Off unless STRIPE_SECRET_KEY is set and AGENCY_BILLING=stripe. The billing portal must be saved once in the Stripe
-// dashboard (Settings → Billing → Customer portal) before its link works.
+// Off unless STRIPE_SECRET_KEY is set and AGENCY_BILLING=stripe. If the billing portal was never set up in the Stripe
+// dashboard, the first agency to open it sets it up with card updates, invoices and cancelling.
 import { stripeApi } from './identity.js';
 
 /** The Closed Loop plan, in euro cents. Founding partners get the first 12 months at founding_monthly. */
@@ -12,6 +12,7 @@ const FOUNDING_COUPON = 'PAIRMUNDO-FOUNDING-PARTNER';
 export function createBilling({ secretKey = process.env.STRIPE_SECRET_KEY, mode = process.env.AGENCY_BILLING, fetchImpl = fetch } = {}) {
   if (!secretKey || mode !== 'stripe') return null;
   const call = stripeApi(secretKey, fetchImpl);
+  let portalConfig = null;
   /** The founding partner discount, made in Stripe the first time it's needed. */
   const foundingCoupon = async () => {
     try { return (await call('GET', `/coupons/${FOUNDING_COUPON}`)).id; } catch { /* not made yet */ }
@@ -49,9 +50,19 @@ export function createBilling({ secretKey = process.env.STRIPE_SECRET_KEY, mode 
     async status(subscriptionId) {
       return (await call('GET', `/subscriptions/${encodeURIComponent(subscriptionId)}`)).status;
     },
-    /** Stripe's page where the agency changes its card, sees invoices and can cancel. */
+    /** Stripe's page where the agency changes its card, sees invoices and can cancel. The portal's settings are made
+     *  here the first time, so nobody has to save them in the Stripe dashboard. */
     async portal(customer, returnUrl) {
-      return (await call('POST', '/billing_portal/sessions', { customer, return_url: returnUrl })).url;
+      const open = async () => (await call('POST', '/billing_portal/sessions', { customer, return_url: returnUrl, ...(portalConfig ? { configuration: portalConfig } : {}) })).url;
+      try { return await open(); } catch (e) {
+        if (portalConfig || !/configuration/i.test(e.message)) throw e;
+        portalConfig = (await call('POST', '/billing_portal/configurations', {
+          business_profile: { headline: 'PairMundo agency billing' },
+          features: { payment_method_update: { enabled: true }, invoice_history: { enabled: true },
+            subscription_cancel: { enabled: true, mode: 'at_period_end' } },
+        })).id;
+        return open();
+      }
     },
     /** Adds a charge to the agency's next invoice. Returns the invoice item's id. */
     async charge({ customer, amount, currency, description, metadata }) {
