@@ -3064,7 +3064,8 @@ test('agency update email: the admin previews who gets it and the text, then sen
     const h = { Authorization: `Bearer ${tok}` };
     const preview = await (await fetch(`${b2}/admin/agency-update`, { headers: h })).json();
     assert.deepEqual(preview.recipients.map((r) => [r.code, r.to]), [['NOMAIL', null], ['OLDAG', 'boss@old.test']]);
-    assert.ok(preview.sample.text.includes('\nBadji\n') && preview.sample.html.includes('agency-profile-guide.jpg') && preview.sample.text.includes('24 November') && preview.sample.text.includes('ref=OLDAG'));
+    assert.ok(preview.sample.text.includes('\nBadji\n') && preview.sample.html.includes('agency-profile-guide.jpg') && preview.sample.text.includes('families are signing up') && preview.sample.text.includes('ref=OLDAG'));
+    assert.ok(!/November|before launch|launch day/.test(`${preview.sample.subject} ${preview.sample.text}`), 'no launch dates now that PairMundo is live');
     assert.ok(!preview.sample.text.includes('€'), 'no prices in the update');
     const sent = await (await fetch(`${b2}/admin/agency-update`, { method: 'POST', headers: h })).json();
     assert.deepEqual(sent, { sent: 1, missing: ['No Mail Agency'] });
@@ -3192,6 +3193,11 @@ test('the admin sends a short note to chosen agencies in the app, with each agen
   assert.equal(row('HOSTDE').suggested, false, 'host-only agencies are not ticked by default');
   assert.equal(row('NOACC2'), undefined, 'agencies without an account are not listed');
   assert.ok(view.sample.includes('{code}') && view.sample.includes('Stockholm'));
+  // "Works as" set from the note's table only changes that, and the agency's suggestion follows it.
+  const before = testDb.prepare("SELECT name, kind, user_id, active FROM ambassadors WHERE code = 'SENDPL'").get();
+  assert.equal((await call(admin, 'POST', `/admin/ambassadors/${row('SENDPL').id}`, { works_as: 'sending' })).status, 200);
+  assert.deepEqual(testDb.prepare("SELECT name, kind, user_id, active FROM ambassadors WHERE code = 'SENDPL'").get(), before);
+  assert.equal((await call(admin, 'GET', '/admin/agency-announce')).body.agencies.find((a) => a.code === 'SENDPL').side, 'sending');
 
   assert.equal((await call(admin, 'POST', '/admin/agency-announce', { text: 'Hi', ids: [row('SENDPL').id] })).status, 400);
   assert.equal((await call(admin, 'POST', '/admin/agency-announce', { text: view.sample, ids: [] })).status, 400);
@@ -3234,6 +3240,7 @@ test('agencies short of au pairs: the admin sees those under 10 with a ready off
   assert.equal(row('QUIET').aupairs, 0, 'a family does not count as an au pair');
   assert.ok(row('QUIET').text.includes('one-time free help') && row('QUIET').text.includes('QUIET') && row('QUIET').text.includes('at least 50 au pairs'));
   assert.ok(row('QUIET').text.trim().endsWith('Badji\nCo-founder & Partnerships, PairMundo'));
+  assert.ok(!/November|before launch|launch ads/.test(row('QUIET').text), 'no launch dates now that PairMundo is live');
   assert.ok(row('QUIET').html.includes('/media/email/we-upload-your-au-pairs.jpg'), 'the one-pager is embedded in the preview');
 
   // The admin previews an edited version and sends it from PairMundo; replies go to Badji.
@@ -3353,6 +3360,11 @@ test('landing page store links: each store shows once its link is set', async ()
     process.env.PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.pairmundo.app';
     apps = (await call(null, 'GET', '/apps')).body;
     assert.deepEqual([apps.android, apps.ios], [process.env.PLAY_STORE_URL, null], 'the App Store waits for its link');
+    // Someone joining the waitlist now gets the Android link, waits only for the iPhone app, and sees a picture of the app.
+    await call(null, 'POST', '/waitlist', { email: 'iphone-wait@test.io', role: 'aupair' });
+    const wl = outbox.find((m) => m.to === 'iphone-wait@test.io');
+    assert.ok(wl.text.includes('The Android app is out now: https://play.google.com/') && wl.text.includes('the day the iPhone app is ready'));
+    assert.ok(wl.html.includes('/media/email/swipe-match-chat.jpg'), 'the waitlist email has a picture');
     process.env.APP_STORE_URL = 'https://apps.apple.com/app/id1234567890';
     assert.equal((await call(null, 'GET', '/apps')).body.ios, process.env.APP_STORE_URL);
   } finally {
