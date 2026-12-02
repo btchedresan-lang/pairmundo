@@ -2538,16 +2538,19 @@ test('agency spaces: closed network, hidden contact details, introduction log an
   process.env.FAMILY_PASS = 'on';
   try {
     assert.equal((await call(fam.token, 'GET', '/family-pass')).body.required, true);
-    assert.equal((await call(fam.token, 'POST', '/swipe', { target_id: ap.id, direction: 'like', message: 'Hi! Call me on +61 412 345 678' })).status, 200);
+    // Contact details are refused everywhere before a placement (and flagged to the agency); the like goes without them.
+    r = await call(fam.token, 'POST', '/swipe', { target_id: ap.id, direction: 'like', message: 'Hi! Call me on +61 412 345 678' });
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+    assert.equal((await call(fam.token, 'POST', '/swipe', { target_id: ap.id, direction: 'like', message: 'Hi! We love your profile.' })).status, 200);
     r = await call(ap.token, 'POST', '/swipe', { target_id: fam.id, direction: 'like' });
     assert.equal(r.body.matched, true);
     const cid = r.body.conversation_id;
     r = await call(fam.token, 'POST', `/conversations/${cid}/messages`, { body: 'Email me at sarah@example.com or find me @sarah.h, we start 2027-01-15' });
-    assert.equal(r.status, 201, JSON.stringify(r.body));
-    assert.ok(!r.body.body.includes('sarah@example.com') && !r.body.body.includes('@sarah.h'), r.body.body);
-    assert.ok(r.body.body.includes('2027-01-15'), 'dates are not hidden');
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+    r = await call(fam.token, 'POST', `/conversations/${cid}/messages`, { body: 'We start 2027-01-15' });
+    assert.equal(r.status, 201, 'dates are fine');
     const msgs = (await call(ap.token, 'GET', `/conversations/${cid}/messages`)).body.messages;
-    assert.ok(msgs.every((m) => !/412 345 678/.test(m.body)), 'the like message was hidden too');
+    assert.ok(msgs.every((m) => !/412 345 678|sarah@example/.test(m.body)), 'nothing with contact details got through');
     assert.equal((await call(ap.token, 'POST', `/conversations/${cid}/messages`, { body: 'See you Thursday!' })).body.body, 'See you Thursday!');
   } finally { delete process.env.FAMILY_PASS; }
 

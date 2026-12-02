@@ -71,7 +71,7 @@ const PRIVATE_PLACE = /\b(my|our) (home|place|flat|apartment|house|room)\b|\bat 
 
 export function mountNearby(api, deps) {
   const { db, wrap, requireAuth, requireRole, HttpError, str, tx, notify, publicUser, getUser, getProfile, blockedBetween, closedApart,
-    conversationFor, mustBeReady, mustBeVerified, agencySpace, shortName, photosOf, publicBase, communityManagerOf, logCommunity, geo } = deps;
+    conversationFor, mustBeReady, mustBeVerified, agencySpace, shortName, photosOf, publicBase, refuseChat = () => {}, communityManagerOf, logCommunity, geo } = deps;
   /** Records what a Community Manager did to one of their meetups, for the admin's activity log. */
   const track = (m, u, action, detail) => { if (m.source === 'community' && m.host_id === u.id) logCommunity?.(u.id, m.id, action, detail); };
   const ratingDays = () => db.prepare('SELECT rating_days FROM community_rules WHERE id = 1').get()?.rating_days ?? 3;
@@ -246,6 +246,7 @@ export function mountNearby(api, deps) {
     if (prev) return { status: 'sent' };
     const today = db.prepare("SELECT COUNT(*) n FROM nearby_hellos WHERE from_user = ? AND created_at >= datetime('now', '-1 day')").get(me.id).n;
     if (today >= HELLOS_PER_DAY) throw new HttpError(429, 'You said hi to a lot of people today. Try again tomorrow.');
+    refuseChat(me, t, str(req.body?.message, 300), 'In a Nearby hello');
     db.prepare('INSERT INTO nearby_hellos (from_user, to_user, message) VALUES (?,?,?)').run(me.id, t.id, str(req.body?.message, 300) || null);
     notify(t.id, 'nearby', me.role === 'aupair' ? '{name}, an au pair near you, said hi. Open Nearby to answer.' : '{name}, a family near you, said hi. Open Nearby to answer.',
       { name: shortName(me.name) }, '#/nearby');
@@ -474,6 +475,7 @@ export function mountNearby(api, deps) {
     if (m.status === 'hidden') throw notFound();
     const body = str(req.body?.body, 1000);
     if (!body) throw bad('Message is empty.');
+    refuseChat(req.user, null, body, 'In a meetup chat');
     const id = Number(db.prepare('INSERT INTO meetup_messages (meetup_id, sender_id, body) VALUES (?,?,?)').run(m.id, req.user.id, body).lastInsertRowid);
     res.status(201);
     return { id, body, mine: true, created_at: db.prepare('SELECT created_at FROM meetup_messages WHERE id = ?').get(id).created_at };
