@@ -7,7 +7,7 @@ import { hashPassword, verifyPassword, createSession, sessionMiddleware, require
 import { scoreMatch, checkCompliance, ageOn } from './matching.js';
 import { LEGACY_CRITERIA, PROGRAMS, REVIEW_CRITERIA, familyDocuments, reviewScore, placementTaskList, visaRoute } from './programs.js';
 import { buildAgreement, buildHostLetter, cleanTerms, defaultTerms, REQUIRED_TERMS } from './agreement.js';
-import { isDemoEmail } from './demo.js';
+import { DEMO_LOGINS, isDemoEmail } from './demo.js';
 import { createMailer, withMedia, agencyFamilyInviteEmail, agencyUpdateEmail, agencyUploadOfferEmail, agencyLeadEmail, agencyNetworkInviteEmail, ambassadorInviteEmail, codeEmail, launchEmail, accountInviteEmail, profileInviteEmail, referenceEmail, teamInviteEmail, waitlistEmail } from './mailer.js';
 import { mountPipeline } from './pipeline.js';
 import { mountHiring } from './hiring.js';
@@ -1375,14 +1375,17 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
   // ---------- push notifications ----------
   // Family Pass: families pay to message au pairs and to see who liked them; au pairs are always free.
   // It only applies with FAMILY_PASS=on, so nobody is locked out before payments are set up.
-  const passRequired = () => process.env.FAMILY_PASS === 'on';
+  // The app review logins always behave as if it were on, so Apple's reviewer finds the paywall and the in-app
+  // purchases even while everything is free for real members.
+  const reviewLogin = (u) => !!u?.demo && Object.values(DEMO_LOGINS).includes(String(u.email || '').toLowerCase());
+  const passRequired = (u) => process.env.FAMILY_PASS === 'on' || reviewLogin(u);
   const trialDays = () => { const n = Math.floor(Number(process.env.FAMILY_TRIAL_DAYS)); return n > 0 && n <= 90 ? n : 0; };
   const activePass = (userId) => db.prepare("SELECT * FROM passes WHERE user_id = ? AND ends_at > datetime('now') ORDER BY ends_at DESC LIMIT 1").get(userId);
   // A family in an agency space that covers the pass pays the agency instead, so PairMundo doesn't charge them.
-  const needsPass = (u) => passRequired() && u.role === 'family' && !activePass(u.id) && !agencySpace(u)?.covers_pass;
+  const needsPass = (u) => passRequired(u) && u.role === 'family' && !activePass(u.id) && !agencySpace(u)?.covers_pass;
   const passView = (u) => {
     const p = activePass(u.id);
-    return { required: passRequired() && u.role === 'family', active: !!p, trial: p?.source === 'trial', early: p?.source === 'early', early_bonus: earlyView(u), gift_active: p?.source === 'gift', gift: giftView(u), ends_at: p?.ends_at ?? null, days: FAMILY_PASS.days, price: FAMILY_PASS.price, web_checkout: !!checkout, product_id: FAMILY_PASS.product_id,
+    return { required: passRequired(u) && u.role === 'family', active: !!p, trial: p?.source === 'trial', early: p?.source === 'early', early_bonus: earlyView(u), gift_active: p?.source === 'gift', gift: giftView(u), ends_at: p?.ends_at ?? null, days: FAMILY_PASS.days, price: FAMILY_PASS.price, web_checkout: !!checkout, product_id: FAMILY_PASS.product_id,
       plans: PASS_PLANS.map(({ id, days, price, product_id, ios_product_id }) => ({ id, days, price, product_id, ios_product_id })), rematch: u.role === 'family' ? rematchView(u.id) : null };
   };
   // ---------- Rematch Guarantee ----------
