@@ -3902,6 +3902,9 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
       },
       pending_verification: n(`SELECT COUNT(*) n FROM users u WHERE ${REAL} AND u.email_verified = 1 AND u.id_verified = 0`),
       pending_certificates: n("SELECT COUNT(*) n FROM certificate_proofs WHERE status = 'pending'"),
+      // The outreach agent: what waits for Badji (held = money, contracts, odd cases) and drafts to approve.
+      outreach_held: n("SELECT COUNT(*) n FROM outreach_messages WHERE direction = 'out' AND status = 'held'"),
+      outreach_waiting: n("SELECT COUNT(*) n FROM outreach_messages WHERE direction = 'out' AND status IN ('held', 'draft', 'failed')"),
       open_requests: n(`SELECT COUNT(*) n FROM match_requests WHERE status = 'pending' AND from_user NOT IN ${FAKE_IDS} AND to_user NOT IN ${FAKE_IDS}`),
       matches: n(`SELECT COUNT(*) n FROM match_requests WHERE status = 'accepted' AND from_user NOT IN ${FAKE_IDS} AND to_user NOT IN ${FAKE_IDS}`),
       placements_active: n(`SELECT COUNT(*) n FROM placements WHERE status IN ('confirmed','active') AND family_id NOT IN ${FAKE_IDS} AND aupair_id NOT IN ${FAKE_IDS}`),

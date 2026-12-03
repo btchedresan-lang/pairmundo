@@ -34,6 +34,8 @@ export const NUDGE_EVERY = 14;
 const GOAL = 50;
 const APPROVAL_DAYS = 7;
 const HOME_TZ = 'Europe/Stockholm';
+/** The agent's name, in Admin and in its notes to Badji. Agencies never see it: their emails are signed Badji. */
+export const AGENT_NAME = process.env.OUTREACH_AGENT_NAME || 'Mundi';
 
 const TZ = { SE: 'Europe/Stockholm', NO: 'Europe/Oslo', DK: 'Europe/Copenhagen', FI: 'Europe/Helsinki', IS: 'Atlantic/Reykjavik', DE: 'Europe/Berlin', AT: 'Europe/Vienna',
   CH: 'Europe/Zurich', NL: 'Europe/Amsterdam', BE: 'Europe/Brussels', LU: 'Europe/Luxembourg', FR: 'Europe/Paris', ES: 'Europe/Madrid', PT: 'Europe/Lisbon', IT: 'Europe/Rome',
@@ -152,7 +154,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
   };
 
   // ---------- leads and threads ----------
-  const leadLog = (leadId, kind, body) => { if (leadId) db.prepare('INSERT INTO partner_activity (lead_id, user_id, kind, body) VALUES (?, NULL, ?, ?)').run(leadId, kind, `🤖 ${body}`); };
+  const leadLog = (leadId, kind, body) => { if (leadId) db.prepare('INSERT INTO partner_activity (lead_id, user_id, kind, body) VALUES (?, NULL, ?, ?)').run(leadId, kind, `🤖 ${AGENT_NAME}: ${body}`); };
   const leadOf = (t) => (t?.lead_id ? db.prepare('SELECT * FROM partner_leads WHERE id = ?').get(t.lead_id) : null);
   const agencyOf = (t) => (t?.ambassador_id ? db.prepare(`SELECT a.*, u.email account_email, u.lang user_lang, u.last_active_at FROM ambassadors a LEFT JOIN users u ON u.id = a.user_id WHERE a.id = ?`).get(t.ambassador_id) : null);
   const langOf = (x) => x?.lang || x?.user_lang || LANG_BY_COUNTRY[x?.country] || 'en';
@@ -225,7 +227,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       updThread(t.id, { last_message_id: messageId, last_sent_at: iso(), ...(t.root_message_id ? {} : { root_message_id: messageId }), ...(t.subject && !['first', 'revive'].includes(m.kind) ? {} : { subject: mail.subject }),
         ...(cold ? { step: t.step + 1, ...(t.first_sent_at ? {} : { first_sent_at: iso() }) } : {}) });
       if (t.lead_id) {
-        if (cold && t.step === 0) setStage(t.lead_id, 'contacted', { next_action: 'The outreach agent follows up on day 4 and day 10.', next_action_on: day(addDays(FOLLOW_UPS[0])) });
+        if (cold && t.step === 0) setStage(t.lead_id, 'contacted', { next_action: `${AGENT_NAME} follows up on day 4 and day 10.`, next_action_on: day(addDays(FOLLOW_UPS[0])) });
         leadLog(t.lead_id, 'email', `Sent "${mail.subject}" (${m.kind.replace('_', '-')}).`);
       }
     } else db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ? WHERE id = ?").run(iso(), m.id);
@@ -271,13 +273,13 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
   };
 
   // ---------- telling Badji ----------
-  const tellBadji = (subject, text) => Promise.resolve(mailer({ to: notifyTo(), subject: `[Outreach agent] ${subject}`, text: `${text}\n\nOpen the agent: ${publicBase()}/#/admin/outreach` }))
+  const tellBadji = (subject, text) => Promise.resolve(mailer({ to: notifyTo(), subject: `[${AGENT_NAME}] ${subject}`, text: `${text}\n\nOpen ${AGENT_NAME}: ${publicBase()}/#/admin/outreach` }))
     .catch((e) => console.error('Outreach notice failed:', e.message));
   const pause = (why) => {
     if (mode() === 'paused') return;
     set('mode_before_pause', mode()); set('mode', 'paused'); set('paused_reason', why);
     event('paused', why);
-    tellBadji('Paused', `The outreach agent paused itself.\n\n${why}\n\nWhen it's fixed, press Resume in Admin.`);
+    tellBadji('Paused', `${AGENT_NAME} paused itself.\n\n${why}\n\nWhen it's fixed, press Resume in Admin.`);
   };
   // Too many bounces means a bad list or a mailbox in trouble: stop before it hurts the domain.
   const checkBounces = () => {
@@ -393,7 +395,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     if (['interested', 'question'].includes(d.category) && d.action === 'reply') {
       setStage(t.lead_id, 'replied', { next_action: 'Booking link sent: watch for the meeting.', next_action_on: day(addDays(CHASE_AFTER)) });
       if (d.callsheet) {
-        if (lead) db.prepare('UPDATE partner_leads SET notes = trim(coalesce(notes, \'\') || ?) WHERE id = ?').run(`\n\nCall sheet (outreach agent, ${day()}):\n${d.callsheet}`.slice(0, 5000), lead.id);
+        if (lead) db.prepare('UPDATE partner_leads SET notes = trim(coalesce(notes, \'\') || ?) WHERE id = ?').run(`\n\nCall sheet (${AGENT_NAME}, ${day()}):\n${d.callsheet}`.slice(0, 5000), lead.id);
         tellBadji(`${name} is interested`, `${name} (${t.email}) is interested. The agent answered with your booking link${t.onepager || d.onepager?.headline ? ` and a one-pager made for them: ${publicBase()}/partner-summary/${t.token}` : ''}.\n\nCall sheet:\n\n${d.callsheet}`);
       }
     }
@@ -559,7 +561,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       if (!x.name || !validEmail(email) || emails.has(email) || suppressed(email) || names.has(nameKey(x.name)) || (x.website && hosts.has(siteHost(x.website)))) continue;
       db.prepare(`INSERT INTO partner_leads (name, country, kind, website, email, lang, source, notes, stage) VALUES (?,?,?,?,?,?, 'agent-scout', ?, 'target')`)
         .run(String(x.name).slice(0, 200), /^[A-Z]{2}$/i.test(x.country) ? x.country.toUpperCase() : null, x.kind || 'host', x.website || null, email,
-          /^[a-z]{2}$/i.test(x.lang) ? x.lang.toLowerCase() : null, `Found by the outreach agent (${region}): ${x.why || ''}`.slice(0, 2000));
+          /^[a-z]{2}$/i.test(x.lang) ? x.lang.toLowerCase() : null, `Found by ${AGENT_NAME} (${region}): ${x.why || ''}`.slice(0, 2000));
       emails.add(email); names.add(nameKey(x.name));
       added.push(x.name);
       if (added.length >= 15) break;
@@ -628,7 +630,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
         set('mode', 'auto');
         db.prepare("UPDATE outreach_messages SET status = 'queued' WHERE status = 'draft'").run();
         event('mode', 'The approval period is over: the agent now sends on its own.');
-        tellBadji('Now running on its own', 'The 7-day approval period is over, so the agent now sends without waiting for you. Escalations still come to you. To keep approving everything, switch back to approval mode in Admin.');
+        tellBadji('Now running on its own', `The 7-day approval period is over, so ${AGENT_NAME} now sends without waiting for you. Escalations still come to you. To keep approving everything, switch back to approval mode in Admin.`);
       }
       try { await pollInbox(); } catch (e) { event('error', `Reading the inbox: ${e.message}`); }
       if (weekdayHome() === 'Mon' && localHour() >= 7) {
@@ -693,7 +695,7 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
   const status = () => {
     const counts = Object.fromEntries(db.prepare('SELECT status, COUNT(*) n FROM outreach_threads GROUP BY status').all().map((r) => [r.status, r.n]));
     return {
-      mailbox: mailbox?.address || null, ai: !!brain.ai, mode: mode(), paused_reason: get('paused_reason'), started_on: get('started_on'), auto_on: get('auto_on'),
+      name: AGENT_NAME, mailbox: mailbox?.address || null, ai: !!brain.ai, mode: mode(), paused_reason: get('paused_reason'), started_on: get('started_on'), auto_on: get('auto_on'),
       keep_approval: get('keep_approval') === '1', cap_today: capToday(), sent_today: sentToday(), daily_cap: Number(get('daily_cap')) || FULL_CAP, max_cap: MAX_CAP,
       calendar_url: calendar(), notify_email: notifyTo(), threads: counts,
       leads_ready: db.prepare("SELECT COUNT(*) n FROM partner_leads WHERE stage = 'target' AND email IS NOT NULL AND email <> ''").get().n,
@@ -733,7 +735,7 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
   api.post('/admin/outreach/test', admin, wrap(async () => {
     if (!mailbox) throw bad('The mailbox is not connected yet: set OUTREACH_EMAIL and OUTREACH_APP_PASSWORD on Render.');
     try { await mailbox.verify(); } catch (e) { throw bad(`The mailbox refused: ${e.message}`); }
-    const mail = letter({ subject: 'Test from the PairMundo outreach agent', body: 'Hi Badji,\n\nThis is how the agent\'s emails look: Georgia, a picture under the words, your signature and a small unsubscribe line.\n\nWarm regards,\nBadji',
+    const mail = letter({ subject: `Test from ${AGENT_NAME}, your outreach agent`, body: `Hi Badji,\n\nThis is how ${AGENT_NAME}'s emails look: Georgia, a picture under the words, your signature and a small unsubscribe line.\n\nWarm regards,\nBadji`,
       image: 'swipe-match-chat.jpg', base: publicBase(), unsubscribeUrl: `${publicBase()}/api/outreach/unsubscribe/test`, mailbox: mailbox.address, org: 'PairMundo' });
     await mailbox.send({ to: notifyTo(), ...mail });
     return { ok: true, to: notifyTo() };

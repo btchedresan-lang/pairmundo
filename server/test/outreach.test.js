@@ -235,5 +235,5 @@ test('partner care: quiet agencies get one nudge by email and in-app note, at mo
 test('the daily summary reaches Badji', async () => {
   const text = await app.outreach.digest();
   assert.match(text, /Sent: /);
-  assert.ok(outbox.some((m) => /^\[Outreach agent\] Today/.test(m.subject)));
+  assert.ok(outbox.some((m) => /^\[Mundi\] Today/.test(m.subject)));
 });
