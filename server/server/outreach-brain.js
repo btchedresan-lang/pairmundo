@@ -115,6 +115,12 @@ const REPLY_SCHEMA = schema({
   callsheet: s,
 });
 const NUDGE_SCHEMA = schema({ subject: s, text: s, in_app_note: s, image: IMAGE });
+const CONTACT_SCHEMA = schema({
+  emails: { type: 'array', items: schema({ email: s, source_url: s, who: s, where: { type: 'string', enum: ['own_website', 'directory', 'social', 'other'] } }) },
+  contact_form: s,
+  other_channels: { type: 'array', items: schema({ type: { type: 'string', enum: ['phone', 'whatsapp', 'linkedin', 'facebook', 'instagram', 'other'] }, value: s }) },
+  notes: s,
+});
 const SCOUT_SCHEMA = schema({ leads: { type: 'array', items: schema({ name: s, website: s, email: s, country: s, kind: { type: 'string', enum: ['sending', 'host', 'sponsor', 'relocation', 'employer', 'school', 'other'] }, lang: s, why: s }) } });
 
 /** Returns the brain: Claude when ANTHROPIC_API_KEY is set (or a client is given), otherwise the rule-based fallback. */
@@ -183,6 +189,15 @@ ${history ? `Earlier emails with them, oldest first (don't repeat yourself):
 ${history}` : ''}
 Pick the picture that helps most.` });
     },
+    async findContact({ lead, bounced, tried }) {
+      return ask({ system: `You research how to reach an au pair agency or partner organisation by email, for PairMundo's partnerships team. Only report email addresses you actually saw published during this search (on their own website, in an association or business directory, or on their own social profile), each with the page you saw it on. Never guess or construct an address. Prefer an address of a person who handles partnerships, the owner or the manager, then a general business address.`,
+        format: CONTACT_SCHEMA, effort: 'medium', maxTokens: 16000, tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 15 }],
+        user: `Our email to ${bounced} bounced, so that address no longer works. Find other ways to reach this organisation.
+Organisation: ${lead.name}${lead.country ? ` (${lead.country})` : ''}. Type: ${lead.kind}. Website: ${lead.website || 'unknown'}. Contact person: ${lead.contact_name || 'unknown'}. What we know: ${lead.notes || 'nothing more'}.
+Already tried, don't return these: ${tried.join(', ') || 'none'}.
+Look everywhere reasonable before giving up: every page of their own website (contact, about, team, imprint or Impressum, aviso legal, mentions légales, privacy policy, footer, blog posts, PDFs); the people who work there (owner, manager, partnerships or placement staff) and their published business addresses; association member directories (IAPA, WYSE Travel Confederation, national au pair associations and quality marks); business listings (Google Business profile, chambers of commerce, company registers, AuPairWorld or similar agency listings); their social profiles (Facebook About, LinkedIn company page, Instagram bio); and a newer website or domain if they moved or rebranded.
+Return every published address you found, best first, the contact form URL if there is one, and other channels (phone, WhatsApp, social profile links). In notes, say in one line what you checked and whether they seem to still be active.` });
+    },
     async scout({ region, known, count = 12 }) {
       return ask({ system: `You research au pair agencies and partner organisations for PairMundo's partnerships team. Only return organisations you found on the web during this search, with a business email address published on their own website or an official directory. Never guess an email address.\n\n${FACTS.replace('{calendar}', '')}`,
         format: SCOUT_SCHEMA, effort: 'medium', maxTokens: 16000, tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 12 }],
@@ -207,5 +222,6 @@ export const fallbackBrain = {
   },
   async nudge() { return null; }, // outreach.js then uses the free upload offer email
   async checkin() { return null; }, // outreach.js then uses its plain check-in
+  async findContact() { return null; }, // without web search, outreach.js only tries common addresses on their own domain
   async scout() { return { leads: [] }; },
 };

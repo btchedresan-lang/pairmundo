@@ -14,6 +14,7 @@
 // switches itself to running on its own (Badji can switch back). Escalations always wait for him.
 // Sending is capped per day and ramps up over 3 weeks while the new mailbox warms up.
 import { randomBytes } from 'node:crypto';
+import { promises as dnsPromises } from 'node:dns';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,6 +62,22 @@ const REGIONS = ['Spain and Portugal', 'Germany, Austria and Switzerland', 'Fran
   'Poland, Czechia, Hungary and Romania', 'South Africa, Zimbabwe, Kenya and Uganda', 'the Philippines, Indonesia and Thailand', 'the United States and Canada',
   'Italy and the Netherlands', 'Brazil, Argentina and Chile', 'Ukraine, Georgia and Türkiye', 'the United Kingdom and Ireland', 'Australia and New Zealand'];
 const COLD = ['first', 'revive', 'follow_up', 'nudge', 'checkin'];
+/** Addresses Mundi tries for one organisation (the first one included) before it hands the lead to Badji. */
+export const MAX_CONTACT_TRIES = 4;
+/** Common business addresses, tried on the organisation's own domain only after no published address is left. */
+const GUESS_LOCALS = ['info', 'contact', 'hello', 'office', 'kontakt', 'contacto'];
+const RETRY = 'Retry after a temporary bounce';
+/** Temporary bounces (a full mailbox, a delay, a server busy) get one retry; anything else is permanent. */
+export const bounceKind = (subject, text) => {
+  const x = `${subject}\n${text}`;
+  if (/\(delay\)|delayed|will (?:retry|keep trying)|mailbox (?:is )?full|over quota|quota exceeded|insufficient storage|try again later|temporar(?:y|ily)/i.test(x)) return 'soft';
+  if (/\b5\.\d{1,3}\.\d{1,3}\b|\b55[0-4]\b|user unknown|unknown user|does(?:n't| not) exist|no such (?:user|mailbox)|address rejected|recipient rejected|invalid recipient|mailbox unavailable|disabled|couldn't be found|wasn't found|not found/i.test(x)) return 'hard';
+  if (/\b4\.\d{1,3}\.\d{1,3}\b|\b4[25]\d\b/.test(x)) return 'soft';
+  return 'hard';
+};
+const defaultResolveMx = async (domain) => {
+  try { return (await Promise.race([dnsPromises.resolveMx(domain), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 5000))])).length > 0; } catch { return false; }
+};
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -83,7 +100,7 @@ CREATE TABLE IF NOT EXISTS outreach_threads (
   email TEXT NOT NULL COLLATE NOCASE,
   purpose TEXT NOT NULL,                 -- prospect | revive | partner
   token TEXT NOT NULL UNIQUE,            -- the unsubscribe link and the one-pager page
-  status TEXT NOT NULL DEFAULT 'active', -- active | replied | snoozed | escalated | meeting | waiting | closed | done | stopped
+  status TEXT NOT NULL DEFAULT 'active', -- active | replied | snoozed | escalated | meeting | waiting | closed | done | stopped | bounced
   step INTEGER NOT NULL DEFAULT 0,       -- cold emails sent in the sequence
   subject TEXT, root_message_id TEXT, last_message_id TEXT,
   first_sent_at TEXT, last_sent_at TEXT, last_reply_at TEXT, chased_at TEXT, resume_on TEXT,
@@ -104,6 +121,10 @@ CREATE INDEX IF NOT EXISTS outreach_messages_status ON outreach_messages(status,
 CREATE INDEX IF NOT EXISTS outreach_messages_mid ON outreach_messages(message_id);
 CREATE TABLE IF NOT EXISTS outreach_events (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 `);
+  // After a permanent bounce: when Mundi looked for another way in, and what it found that it hasn't tried yet (JSON).
+  const cols = db.prepare('PRAGMA table_info(outreach_threads)').all().map((c) => c.name);
+  if (!cols.includes('researched_at')) db.exec('ALTER TABLE outreach_threads ADD COLUMN researched_at TEXT');
+  if (!cols.includes('leads_left')) db.exec('ALTER TABLE outreach_threads ADD COLUMN leads_left TEXT');
 }
 
 /**
@@ -113,7 +134,7 @@ CREATE TABLE IF NOT EXISTS outreach_events (id INTEGER PRIMARY KEY, kind TEXT NO
  *   now       () => Date, for tests
  */
 export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, notify, mailbox, brain, now = () => new Date(),
-  settleWaitingAccounts = null, agencyStats, pendingLogins = () => [] }) {
+  settleWaitingAccounts = null, agencyStats, pendingLogins = () => [], resolveMx = defaultResolveMx }) {
   ensureOutreachSchema(db);
   const bad = (m) => new HttpError(400, m);
   const notFound = () => new HttpError(404, 'Not found.');
@@ -225,14 +246,16 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     if (m.email && suppressed(m.email)) { db.prepare("UPDATE outreach_messages SET status = 'skipped', reason = 'On the do-not-contact list' WHERE id = ?").run(m.id); return false; }
     if (m.email) {
       const mail = render(m, t);
-      const refs = db.prepare("SELECT message_id FROM outreach_messages WHERE thread_id = ? AND message_id IS NOT NULL ORDER BY id").all(t.id).map((r) => r.message_id);
-      const replyTo = t.last_message_id || null;
+      const retryOf = m.reason === RETRY ? Number(String(m.category || '').replace('retry:', '')) || 0 : 0;
+      const refs = db.prepare(`SELECT message_id FROM outreach_messages WHERE thread_id = ? AND message_id IS NOT NULL ${retryOf ? 'AND id < ?' : ''} ORDER BY id`).all(t.id, ...(retryOf ? [retryOf] : [])).map((r) => r.message_id);
+      const replyTo = retryOf ? refs.at(-1) || null : t.last_message_id || null;
       const { messageId } = await mailbox.send({ to: m.email, ...mail, inReplyTo: replyTo, references: refs });
       db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, message_id = ?, subject = ?, error = NULL WHERE id = ?").run(iso(), messageId, mail.subject, m.id);
-      const cold = ['first', 'revive', 'follow_up'].includes(m.kind);
+      const cold = ['first', 'revive', 'follow_up'].includes(m.kind) && !retryOf;
       updThread(t.id, { last_message_id: messageId, last_sent_at: iso(), ...(t.root_message_id ? {} : { root_message_id: messageId }), ...(t.subject && !['first', 'revive'].includes(m.kind) ? {} : { subject: mail.subject }),
         ...(cold ? { step: t.step + 1, ...(t.first_sent_at ? {} : { first_sent_at: iso() }) } : {}) });
       if (t.lead_id) {
+        if (retryOf) { leadLog(t.lead_id, 'email', `Sent "${mail.subject}" again after a temporary bounce.`); return true; }
         if (cold && t.step === 0) setStage(t.lead_id, 'contacted', { next_action: `${AGENT_NAME} follows up on day 4 and day 10.`, next_action_on: day(addDays(FOLLOW_UPS[0])) });
         leadLog(t.lead_id, 'email', `Sent "${mail.subject}" (${m.kind.replace('_', '-')}).`);
       }
@@ -300,7 +323,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
   // Too many bounces means a bad list or a mailbox in trouble: stop before it hurts the domain.
   const checkBounces = () => {
     const last = db.prepare("SELECT COUNT(*) n FROM (SELECT id FROM outreach_messages WHERE direction = 'out' AND status = 'sent' AND email IS NOT NULL ORDER BY id DESC LIMIT 60)").get().n;
-    const bounces = db.prepare("SELECT COUNT(*) n FROM outreach_messages WHERE direction = 'in' AND kind = 'bounce' AND created_at >= datetime('now', '-14 days')").get().n;
+    const bounces = db.prepare("SELECT COUNT(*) n FROM outreach_messages WHERE direction = 'in' AND kind = 'bounce' AND coalesce(category, '') <> 'soft_bounce' AND created_at >= datetime('now', '-14 days')").get().n;
     if (last >= 20 && bounces / last > 0.03) pause(`${bounces} of the last ${last} emails bounced (over 3%).`);
   };
 
@@ -340,10 +363,25 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     if (isBounce(m)) {
       const addrs = [...new Set([...(m.failedRecipients || '').split(/[\s,]+/), ...(m.text.match(/[^\s<>"'():;,]+@[^\s<>"'():;,]+\.[a-z]{2,}/gi) || [])].map((x) => x.toLowerCase()))];
       const t = addrs.map((a) => db.prepare("SELECT * FROM outreach_threads WHERE lower(email) = ? ORDER BY id DESC").get(a)).find(Boolean);
-      record(t, 'bounce', { category: 'bounce', summary: t ? `Bounced: ${t.email}` : 'A bounce for an address we could not match.' });
-      if (t) {
+      let kind = bounceKind(m.subject, m.text);
+      // A second temporary bounce for the same address counts as permanent.
+      if (kind === 'soft' && t && db.prepare("SELECT 1 FROM outreach_messages WHERE thread_id = ? AND direction = 'in' AND kind = 'bounce' AND category = 'soft_bounce'").get(t.id)) kind = 'hard';
+      record(t, 'bounce', { category: kind === 'soft' ? 'soft_bounce' : 'hard_bounce', summary: t ? `${kind === 'soft' ? 'Temporary bounce' : 'Bounced'}: ${t.email}` : 'A bounce for an address we could not match.' });
+      if (t && kind === 'soft') {
+        // Send the same email once more tomorrow.
+        const last = db.prepare("SELECT * FROM outreach_messages WHERE thread_id = ? AND direction = 'out' AND status = 'sent' ORDER BY id DESC LIMIT 1").get(t.id);
+        if (last) {
+          db.prepare(`INSERT INTO outreach_messages (thread_id, direction, kind, status, email, subject, text, image, note, send_after, reason, category)
+            VALUES (?, 'out', ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`).run(t.id, last.kind, last.email, last.subject, last.text, last.image, last.note, iso(addDays(1)), RETRY, `retry:${last.id}`);
+          if (t.lead_id) leadLog(t.lead_id, 'note', `The email to ${t.email} bounced for a temporary reason (${m.subject}). ${AGENT_NAME} tries once more tomorrow.`);
+        }
+      } else if (t) {
         suppress(t.email, 'Bounced');
-        if (t.lead_id) { leadLog(t.lead_id, 'note', `The email to ${t.email} bounced. Find another address.`); db.prepare("UPDATE partner_leads SET next_action = 'Email bounced: find another address.' WHERE id = ?").run(t.lead_id); }
+        updThread(t.id, { status: 'bounced', researched_at: null });
+        if (t.lead_id) {
+          leadLog(t.lead_id, 'note', `The email to ${t.email} bounced. ${AGENT_NAME} is looking for another way to reach them.`);
+          db.prepare('UPDATE partner_leads SET next_action = ? WHERE id = ?').run(`Email bounced: ${AGENT_NAME} is looking for another address.`, t.lead_id);
+        } else event('bounce', `The email to partner agency ${agencyOf(t)?.name || t.email} bounced (${t.email}). Update their email under Agencies.`);
       }
       checkBounces();
       return;
@@ -638,6 +676,65 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     return added;
   };
 
+  // ---------- after a permanent bounce: find another way in ----------
+  const hasMx = async (domain) => { if (!domain) return false; const k = `mx:${domain}`; const c = get(k); if (c) return c === '1'; const ok = await resolveMx(domain); set(k, ok ? '1' : '0'); return ok; };
+  const research = async () => {
+    const t = db.prepare("SELECT * FROM outreach_threads WHERE status = 'bounced' AND researched_at IS NULL AND lead_id IS NOT NULL ORDER BY id LIMIT 1").get();
+    if (!t) return null;
+    updThread(t.id, { researched_at: iso() });
+    const lead = leadOf(t);
+    if (!lead || ['declined', 'signed', 'active'].includes(lead.stage)) return null;
+    const threads = db.prepare('SELECT * FROM outreach_threads WHERE lead_id = ? ORDER BY id').all(lead.id);
+    const tried = [...new Set(threads.map((x) => normEmail(x.email)))];
+    const known = knownEmails();
+    // What earlier research found and hasn't been tried yet comes first; then a fresh search.
+    let found = threads.flatMap((x) => { try { return JSON.parse(x.leads_left || '[]'); } catch { return []; } });
+    let channels = { contact_form: '', other_channels: [], notes: '' };
+    const fresh = async () => {
+      if (!brain.findContact) return [];
+      try {
+        const r = await brain.findContact({ lead: { ...lead, lang: langOf(lead) }, bounced: t.email, tried });
+        if (!r) return [];
+        channels = { contact_form: r.contact_form || '', other_channels: r.other_channels || [], notes: r.notes || '' };
+        return (r.emails || []).map((e) => ({ email: normEmail(e.email), source: e.source_url || e.where, who: e.who || '', where: e.where || 'other' }));
+      } catch (e) { event('error', `Looking for another address for ${lead.name}: ${e.message}`); return []; }
+    };
+    const usable = async (list) => {
+      const out = [];
+      for (const c of list) {
+        if (!c.email || !validEmail(c.email) || tried.includes(c.email) || suppressed(c.email) || known.has(c.email) || out.some((o) => o.email === c.email)) continue;
+        if (!(await hasMx(domainOf(c.email)))) continue; // a domain that can't receive mail would only bounce again
+        out.push(c);
+      }
+      return out;
+    };
+    let candidates = await usable(found);
+    if (!candidates.length) candidates = await usable(await fresh());
+    // Last resort: the usual business addresses on their own domain, if it receives mail.
+    if (!candidates.length) {
+      const dom = siteHost(lead.website || '') || (!FREEMAIL.has(domainOf(t.email)) ? domainOf(t.email) : '');
+      if (dom && !FREEMAIL.has(dom)) candidates = await usable(GUESS_LOCALS.map((l) => ({ email: `${l}@${dom}`, source: `a common address on ${dom}`, who: '', where: 'guess' })));
+    }
+    const attempts = tried.length;
+    if (!candidates.length || attempts >= MAX_CONTACT_TRIES) {
+      // Hand it over with every other way in we know of (a fresh look if this round didn't search).
+      if (!channels.contact_form && !channels.other_channels.length) await fresh();
+      const ways = [channels.contact_form && `contact form ${channels.contact_form}`, ...channels.other_channels.map((c) => `${c.type} ${c.value}`)].filter(Boolean);
+      const next = `Couldn't reach by email after ${attempts} address${attempts === 1 ? '' : 'es'}.${ways.length ? ` Try: ${ways.join('; ')}.` : ''}`;
+      db.prepare('UPDATE partner_leads SET next_action = ? WHERE id = ?').run(next.slice(0, 480), lead.id);
+      leadLog(lead.id, 'note', `${next}${channels.notes ? ` What I checked: ${channels.notes}` : ''}`);
+      event('unreachable', `${lead.name}: ${next}`);
+      return { lead: lead.name, found: null };
+    }
+    const [pick, ...rest] = candidates;
+    updThread(t.id, { leads_left: JSON.stringify(rest.slice(0, 6)) });
+    db.prepare('UPDATE partner_leads SET email = ?, next_action = ? WHERE id = ?').run(pick.email, `Writing to ${pick.email} after the old address bounced.`, lead.id);
+    leadLog(lead.id, 'note', `Found ${pick.email}${pick.who ? ` (${pick.who})` : ''}${pick.where === 'guess' ? ', a common address on their own domain (it receives mail)' : ` on ${pick.source}`}. Writing to it.${channels.notes ? ` What I checked: ${channels.notes}` : ''}`);
+    event('found_contact', `${lead.name}: ${t.email} bounced, now writing to ${pick.email}${pick.where === 'guess' ? ' (a common address on their domain)' : ''}.`);
+    try { await draftFirst({ ...lead, email: pick.email }, t.purpose === 'revive' ? 'revive' : 'prospect'); } catch (e) { event('error', `Writing to ${pick.email}: ${e.message}`); }
+    return { lead: lead.name, found: pick.email };
+  };
+
   // ---------- daily summary ----------
   const digest = async () => {
     const since = get('digest_at') || iso(addDays(-1));
@@ -650,13 +747,15 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     const count = (k) => sent.find((x) => x.kind === k)?.n || 0;
     const lines = [`Mode: ${mode()}${mode() === 'paused' ? ` (${get('paused_reason')})` : ''}. Today's cap: ${capToday()} new emails.`, '',
       `Sent: ${count('first')} first emails, ${count('revive')} re-engagements, ${count('follow_up')} follow-ups, ${count('reply')} answers, ${count('nudge')} partner nudges, ${count('checkin')} partner check-ins.`,
-      `Replies: ${replies.filter((r) => r.category !== 'bounce').length}${replies.length ? `\n${replies.map((r) => `- ${r.email || '?'}: ${r.category || 'new'}${r.summary ? `, ${r.summary}` : ''}`).join('\n')}` : ''}`,
+      (() => { const b = replies.filter((r) => /bounce/.test(r.category || '')); const found = events.filter((e) => e.kind === 'found_contact').length; const lost = events.filter((e) => e.kind === 'unreachable').length;
+        return b.length || found || lost ? `Bounces: ${b.filter((r) => r.category !== 'soft_bounce').length} permanent, ${b.filter((r) => r.category === 'soft_bounce').length} temporary (sent again the next day). New addresses found: ${found}. Couldn't reach by email: ${lost}.` : ''; })(),
+      `Replies: ${replies.filter((r) => !/bounce/.test(r.category || '')).length}${replies.length ? `\n${replies.map((r) => `- ${r.email || '?'}: ${r.category || 'new'}${r.summary ? `, ${r.summary}` : ''}`).join('\n')}` : ''}`,
       held.length ? `\nWaiting for you (${held.length}):\n${held.map((h) => `- ${h.email}: ${h.reason || h.summary}`).join('\n')}` : '',
       drafts ? `\n${drafts} email${drafts === 1 ? '' : 's'} waiting for your OK in Admin.` : '',
       events.length ? `\nAlso:\n${events.map((e) => `- ${e.body}`).join('\n')}` : ''].filter((x) => x !== '');
     set('digest_at', iso());
     if (!sent.length && !replies.length && !held.length && !drafts && !events.length) return null;
-    await tellBadji(`Today: ${sent.reduce((a, x) => a + x.n, 0)} sent, ${replies.length} replies${held.length ? `, ${held.length} need you` : ''}`, lines.join('\n'));
+    await tellBadji(`Today: ${sent.reduce((a, x) => a + x.n, 0)} sent, ${replies.filter((r) => !/bounce/.test(r.category || '')).length} replies${held.length ? `, ${held.length} need you` : ''}`, lines.join('\n'));
     return lines.join('\n');
   };
 
@@ -684,7 +783,10 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
         await once('health_on', () => health());
         if (brain.ai) await once('scout_on', () => scout());
       } else if (localHour() >= 7) await once('settle_on', async () => { if (settleWaitingAccounts) settleWaitingAccounts(); });
-      if (mode() !== 'paused') await plan();
+      if (mode() !== 'paused') {
+        try { await research(); } catch (e) { event('error', `Bounce research: ${e.message}`); }
+        await plan();
+      }
       await sendDue();
       if (localHour() >= 17) await once('digest_on', () => digest());
     } finally { running = false; }
@@ -842,5 +944,5 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
   };
   api.post('/admin/outreach/run', admin, wrap((req) => runJob(req.body?.job)));
 
-  return { tick, runJob, health, scout, digest, plan, sendDue, pollInbox, status };
+  return { tick, runJob, health, scout, digest, plan, sendDue, pollInbox, status, research };
 }
