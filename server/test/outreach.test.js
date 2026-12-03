@@ -1,0 +1,239 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { openDb } from '../server/db.js';
+import { createApp } from '../server/app.js';
+import { hashPassword } from '../server/auth.js';
+import { letter } from '../server/outreach-mail.js';
+
+// The outreach agent with a pretend mailbox and a pretend Claude, so every step can be checked without sending email.
+let server; let base; let db; let app;
+const outbox = []; // emails to Badji (the app mailer)
+const sent = []; // emails the agent sent from its mailbox
+const inbox = []; // replies waiting in its mailbox
+let uid = 0;
+const mailbox = {
+  address: 'badji@getpairmundo.com',
+  async send(m) { const messageId = `<m${sent.length + 1}@getpairmundo.com>`; sent.push({ ...m, messageId }); return { messageId }; },
+  async fetchNew(after) { return inbox.filter((m) => m.uid > after); },
+  async verify() { return true; },
+};
+const receive = (m) => inbox.push({ uid: ++uid, messageId: `<in${uid}@agency.test>`, fromName: '', references: [], auto: false, failedRecipients: '', ...m });
+let nextDecision = null;
+const decisions = [];
+const brain = {
+  ai: true,
+  async firstEmail({ lead, revive }) { return { subject: `${revive ? 'Again' : 'Hello'} ${lead.name}`, text: `Hi ${lead.name} team,\n\nA short note in ${lead.lang}.\n\nWarm regards,\nBadji`, image: lead.kind === 'host' ? 'closed-loop-for-agencies.jpg' : 'pricing-for-agencies.jpg' }; },
+  async followUp({ step }) { return { subject: '', text: `Follow-up ${step}.\n\nWarm regards,\nBadji`, image: 'swipe-match-chat.jpg' }; },
+  async handleReply(x) { decisions.push(x); const d = nextDecision; nextDecision = null; return d; },
+  async nudge({ agency }) { return { subject: `How is ${agency.name} doing?`, text: 'Hi,\n\nShall we upload your au pairs for you?\n\nWarm regards,\nBadji', in_app_note: 'Send Badji your list and we invite them with {code}.', image: 'we-upload-your-au-pairs.jpg' }; },
+  async scout() { return { leads: [{ name: 'Fresh Agency', website: 'https://fresh.test', email: 'hello@fresh.test', country: 'ES', kind: 'sending', lang: 'es', why: 'Active' }, { name: 'Known One', website: '', email: 'info@known.test', country: 'ES', kind: 'host', lang: 'es', why: '' }] }; },
+};
+const decision = (d) => ({ category: 'other', summary: '', pain_point: '', action: 'none', reply_text: '', image: 'swipe-match-chat.jpg', resume_on: '', new_contact_email: '', escalate_reason: '', stage: '', onepager: { headline: '', intro: '', points: [], terms: [], next_step: '' }, callsheet: '', ...d });
+
+before(async () => {
+  process.env.AUTH_RATE_LIMIT = '1000';
+  process.env.OUTREACH_ANY_TIME = '1';
+  process.env.OUTREACH_GAP_MS = '0';
+  process.env.OUTREACH_REPLY_DELAY_MS = '0';
+  process.env.PUBLIC_URL = 'https://pairmundo.test';
+  const dir = mkdtempSync(`${tmpdir()}/outreach-`);
+  process.env.UPLOAD_DIR = dir;
+  process.env.OUTREACH_MASTER_FILE = `${dir}/master.json`;
+  writeFileSync(process.env.OUTREACH_MASTER_FILE, JSON.stringify({
+    leads: [
+      ...Array.from({ length: 6 }, (_, i) => ({ name: `Agency ${i + 1}`, email: `info@agency${i + 1}.test`, country: 'ES', kind: i % 2 ? 'host' : 'sending', lang: 'es', stage: 'target' })),
+      { name: 'October Agency', email: 'hola@october.test', country: 'MX', kind: 'sending', stage: 'contacted', contacted_at: '2026-10-20' },
+      { name: 'Known One', email: 'info@known.test', country: 'ES', kind: 'host', stage: 'target' },
+    ],
+    suppress: [{ value: 'gone@optedout.test', reason: 'Opted out in October' }],
+  }));
+  db = openDb(':memory:');
+  app = createApp(db, { mailer: async (m) => { outbox.push(m); }, pusher: async (msgs) => msgs.map(() => ({ status: 'ok' })),
+    moderator: async () => ({ verdict: 'allow', category: 'none', note: '' }), outreachMailbox: mailbox, outreachBrain: brain });
+  await new Promise((r) => { server = app.listen(0, r); });
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server.close(); for (const k of ['OUTREACH_ANY_TIME', 'OUTREACH_GAP_MS', 'OUTREACH_REPLY_DELAY_MS', 'OUTREACH_MASTER_FILE', 'PUBLIC_URL']) delete process.env[k]; });
+
+const call = async (token, method, path, body) => {
+  const res = await fetch(`${base}/api${path}`, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return { status: res.status, body: await res.json().catch(() => null) };
+};
+const user = (email, role, name) => Number(db.prepare("INSERT INTO users (email, password_hash, role, name, country, email_verified) VALUES (?,?,?,?, 'SE', 1)").run(email, hashPassword('password123'), role, name).lastInsertRowid);
+const login = async (email) => (await call(null, 'POST', '/auth/login', { email, password: 'password123' })).body.token;
+const lead = (email) => db.prepare('SELECT * FROM partner_leads WHERE email = ?').get(email);
+const threadOf = (email) => db.prepare('SELECT * FROM outreach_threads WHERE email = ? ORDER BY id DESC').get(email);
+const sendAll = async (n = 10) => { for (let i = 0; i < n; i++) await app.outreach.sendDue(); };
+let admin;
+
+test('the letter: Georgia, a picture, the signature and a small working unsubscribe line', () => {
+  const m = letter({ subject: 'Hi', body: 'Hi team,\n\nA note.\n\nWarm regards,\nBadji', image: 'pricing-for-agencies.jpg', base: 'https://pairmundo.test', lang: 'de', org: 'Agentur X',
+    unsubscribeUrl: 'https://pairmundo.test/api/outreach/unsubscribe/abc', mailbox: 'badji@getpairmundo.com' });
+  assert.match(m.html, /font-family:Georgia/);
+  assert.doesNotMatch(m.html, /Helvetica|Segoe|Roboto/, 'Georgia everywhere');
+  assert.match(m.html, /<img src="https:\/\/pairmundo\.test\/media\/email\/pricing-for-agencies\.jpg"/);
+  assert.match(m.html, /font-size:10px[^"]*color:#8a8f9e/);
+  assert.match(m.html, /Abmelden/);
+  assert.match(m.html, />Badji</);
+  assert.doesNotMatch(m.html, /Tchedre/);
+  assert.equal(m.headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
+  assert.match(m.text, /Abmelden: https:\/\/pairmundo\.test\/api\/outreach\/unsubscribe\/abc/);
+});
+
+test('approval mode: the day\'s first emails wait for an OK, then go out within the warm-up cap', async () => {
+  user('admin@test.io', 'admin', 'Admin');
+  admin = await login('admin@test.io');
+  user('anna@test.io', 'family', 'Anna');
+  assert.equal((await call(await login('anna@test.io'), 'GET', '/admin/outreach')).status, 403);
+
+  await app.runOutreach();
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM partner_leads').get().n, 8, 'master list imported once');
+  assert.ok(db.prepare("SELECT 1 FROM outreach_suppression WHERE value = 'gone@optedout.test'").get());
+  let s = (await call(admin, 'GET', '/admin/outreach')).body;
+  assert.equal(s.mode, 'approval');
+  assert.equal(s.cap_today, 5, 'week 1 of the warm-up');
+  // A few are written per run; run until today's 5 are drafted.
+  for (let i = 0; i < 3; i++) await app.outreach.plan();
+  s = (await call(admin, 'GET', '/admin/outreach')).body;
+  assert.equal(s.waiting.length, 5);
+  assert.ok(s.waiting.some((m) => m.kind === 'revive' && m.email === 'hola@october.test'), 'half the room for October leads');
+  assert.equal(sent.length, 0, 'nothing goes without approval');
+
+  // Badji edits one and approves them all.
+  const first = s.waiting.find((m) => m.email === 'info@agency1.test');
+  await call(admin, 'POST', `/admin/outreach/messages/${first.id}`, { action: 'save', subject: 'Edited subject', text: first.text });
+  assert.equal((await call(admin, 'POST', '/admin/outreach/approve-all')).body.approved, 5);
+  await sendAll();
+  assert.equal(sent.length, 5);
+  assert.equal(sent.find((m) => m.to === 'info@agency1.test').subject, 'Edited subject');
+  assert.equal(lead('info@agency1.test').stage, 'contacted');
+  assert.ok(sent.every((m) => m.html.includes('<img') && m.headers['List-Unsubscribe']));
+  // The cap holds: no sixth email today.
+  await app.outreach.plan(); await sendAll();
+  assert.equal(sent.length, 5);
+});
+
+test('follow-ups on day 4 and day 10 go in the same thread, then it stops', async () => {
+  await call(admin, 'POST', '/admin/outreach/settings', { mode: 'auto' });
+  db.prepare("UPDATE outreach_settings SET value = '2026-01-01' WHERE key = 'started_on'").run(); // warmed up
+  const t = threadOf('info@agency1.test');
+  const ago = (d) => new Date(Date.now() - d * 86400000).toISOString();
+  db.prepare('UPDATE outreach_threads SET first_sent_at = ? WHERE id = ?').run(ago(5), t.id);
+  await app.outreach.plan(); await sendAll();
+  const fu = sent.find((m) => m.to === 'info@agency1.test' && m.text.startsWith('Follow-up 1'));
+  assert.ok(fu, 'first follow-up');
+  assert.equal(fu.inReplyTo, t.root_message_id);
+  assert.match(fu.subject, /^Re: Edited subject/);
+  db.prepare('UPDATE outreach_threads SET first_sent_at = ? WHERE id = ?').run(ago(11), t.id);
+  await app.outreach.plan(); await sendAll();
+  assert.ok(sent.find((m) => m.to === 'info@agency1.test' && m.text.startsWith('Follow-up 2')));
+  db.prepare('UPDATE outreach_threads SET first_sent_at = ? WHERE id = ?').run(ago(14), t.id);
+  const before = sent.length;
+  await app.outreach.plan(); await sendAll();
+  assert.equal(threadOf('info@agency1.test').status, 'done');
+  assert.equal(sent.filter((m) => m.to === 'info@agency1.test').length, 3, 'three emails in all');
+  assert.ok(sent.length >= before);
+});
+
+test('an interested reply gets the booking link, a one-pager and a call sheet for Badji', async () => {
+  const t = threadOf('info@agency2.test');
+  nextDecision = decision({ category: 'interested', action: 'reply', summary: 'Wants to know more', pain_point: 'Families going around them',
+    reply_text: 'Hi Ana,\n\nHappy to show you. Book a time here: https://calendar.app.google/A8wMGhvvt2y76HXQ8\n\nWarm regards,\nBadji', image: 'closed-loop-for-agencies.jpg',
+    onepager: { headline: 'Keep your families with you', intro: 'For Agency 2.', points: [{ title: 'Closed Loop', text: 'Contact details hidden.' }], terms: ['3 months free'], next_step: 'A 15-minute call.' },
+    callsheet: 'Who: Agency 2. Goal: start a pilot.' });
+  receive({ from: 'info@agency2.test', subject: 'Re: Hello Agency 2', text: 'Sounds interesting, tell me more.', inReplyTo: t.root_message_id });
+  await app.outreach.pollInbox();
+  assert.match(decisions.at(-1).history, /Hello Agency 2/, 'Claude sees the thread');
+  await sendAll();
+  const answer = sent.at(-1);
+  assert.equal(answer.to, 'info@agency2.test');
+  assert.match(answer.text, /calendar\.app\.google/);
+  assert.match(answer.html, /partner-summary\//, 'their one-pager is linked under the words');
+  assert.equal(lead('info@agency2.test').stage, 'replied');
+  assert.ok(outbox.some((m) => /is interested/.test(m.subject) && /start a pilot/.test(m.text)), 'Badji gets the call sheet');
+  const page = await fetch(`${base}/partner-summary/${threadOf('info@agency2.test').token}`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /Keep your families with you/);
+  // They book: the lead moves to meeting.
+  nextDecision = decision({ category: 'booked', action: 'reply', stage: 'meeting', reply_text: 'Thank you, see you then.\n\nBadji' });
+  receive({ from: 'info@agency2.test', subject: 'Booked', text: 'I booked Thursday.', inReplyTo: answer.messageId });
+  await app.outreach.pollInbox();
+  assert.equal(lead('info@agency2.test').stage, 'meeting');
+});
+
+test('unsubscribes, "stop" replies and bounces are never emailed again', async () => {
+  // The link in the email.
+  const t3 = threadOf('info@agency3.test');
+  const page = await fetch(`${base}/api/outreach/unsubscribe/${t3.token}`);
+  assert.match(await page.text(), /unsubscribed/);
+  // Gmail's one-click unsubscribe.
+  const t4 = threadOf('info@agency4.test');
+  assert.equal((await fetch(`${base}/api/outreach/unsubscribe/${t4.token}`, { method: 'POST', body: 'List-Unsubscribe=One-Click' })).status, 200);
+  // A reply asking to stop.
+  const t5 = threadOf('info@agency5.test');
+  nextDecision = decision({ category: 'unsubscribe', action: 'stop' });
+  receive({ from: 'info@agency5.test', subject: 'Re', text: 'Please remove us.', inReplyTo: t5.root_message_id });
+  // A bounce.
+  receive({ from: 'mailer-daemon@googlemail.com', fromName: 'Mail Delivery Subsystem', subject: 'Delivery Status Notification (Failure)', text: 'Your message to hola@october.test could not be delivered.' });
+  await app.outreach.pollInbox();
+  for (const e of ['info@agency3.test', 'info@agency4.test', 'info@agency5.test', 'hola@october.test']) {
+    assert.ok(db.prepare('SELECT 1 FROM outreach_suppression WHERE value = ?').get(e), `${e} is on the list`);
+  }
+  assert.equal(lead('info@agency3.test').stage, 'declined');
+  // Follow-ups due for them are never sent.
+  const before = sent.length;
+  db.prepare("UPDATE outreach_threads SET first_sent_at = ?, status = 'active' WHERE email IN ('info@agency3.test', 'info@agency4.test')").run(new Date(Date.now() - 5 * 86400000).toISOString());
+  await app.outreach.plan(); await sendAll();
+  assert.equal(sent.slice(before).filter((m) => ['info@agency3.test', 'info@agency4.test'].includes(m.to)).length, 0);
+});
+
+test('money and contracts go to Badji with a suggested answer, and wait for him', async () => {
+  const t = threadOf('info@agency6.test') || null;
+  // Agency 6 hasn't been written to yet (cap); a reply from a known lead still finds its thread.
+  nextDecision = decision({ category: 'question', action: 'escalate', summary: 'Asks for 50% off', escalate_reason: 'They ask for a different price.', reply_text: 'Hi,\n\nLet me check with my co-founder.\n\nBadji' });
+  receive({ from: 'info@agency6.test', subject: 'Price', text: 'Could you do half price?', ...(t ? { inReplyTo: t.root_message_id } : {}) });
+  await app.outreach.pollInbox();
+  const s = (await call(admin, 'GET', '/admin/outreach')).body;
+  const held = s.waiting.find((m) => m.status === 'held');
+  assert.ok(held);
+  assert.ok(outbox.some((m) => /Needs you/.test(m.subject) && /different price/.test(m.text)));
+  const before = sent.length;
+  await sendAll();
+  assert.equal(sent.length, before, 'held until Badji decides');
+  await call(admin, 'POST', `/admin/outreach/messages/${held.id}`, { action: 'send', text: 'Hi,\n\nWe can talk about it on a call.\n\nBadji' });
+  assert.equal(sent.at(-1).to, 'info@agency6.test');
+});
+
+test('partner care: quiet agencies get one nudge by email and in-app note, at most every 14 days; scouting skips known ones', async () => {
+  const owner = user('owner@partner.test', 'agency', 'Partner Owner');
+  const aid = Number(db.prepare("INSERT INTO ambassadors (code, name, country, kind, user_id) VALUES ('PARTNERX', 'Partner X', 'ZW', 'agency', ?)").run(owner).lastInsertRowid);
+  db.prepare("INSERT INTO partner_leads (name, kind, email, stage, ambassador_id) VALUES ('Partner X', 'sending', 'owner@partner.test', 'signed', ?)").run(aid);
+  const r = await app.outreach.health();
+  const row = r.rows.find((x) => x.code === 'PARTNERX');
+  assert.ok(row.issues.some((i) => /none of their au pairs/.test(i)));
+  assert.equal(db.prepare('SELECT network_side FROM ambassadors WHERE id = ?').get(aid).network_side, 'sending', '"Works as" filled in from the pipeline');
+  assert.deepEqual(r.nudged, ['Partner X']);
+  await sendAll();
+  assert.equal(sent.at(-1).to, 'owner@partner.test');
+  assert.match(sent.at(-1).html, /we-upload-your-au-pairs\.jpg/);
+  assert.match(sent.at(-1).html, /as a PairMundo partner agency/);
+  assert.ok(db.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND text LIKE '%PARTNERX%'").get(owner), 'in-app note with their code');
+  assert.deepEqual((await app.outreach.health()).nudged, [], 'not again within 14 days');
+  // A partner agency's question is answered with its numbers in mind.
+  nextDecision = decision({ category: 'question', action: 'reply', reply_text: 'Hi,\n\nYes, send me the list.\n\nBadji' });
+  receive({ from: 'owner@partner.test', subject: 'Re: list', text: 'Can I send an Excel file?' });
+  await app.outreach.pollInbox();
+  assert.match(decisions.at(-1).stats, /0 au pairs joined with code PARTNERX/);
+
+  const scouted = await app.outreach.scout();
+  assert.deepEqual(scouted.added, ['Fresh Agency']);
+  assert.equal(lead('hello@fresh.test').source, 'agent-scout');
+});
+
+test('the daily summary reaches Badji', async () => {
+  const text = await app.outreach.digest();
+  assert.match(text, /Sent: /);
+  assert.ok(outbox.some((m) => /^\[Outreach agent\] Today/.test(m.subject)));
+});

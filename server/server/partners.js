@@ -536,15 +536,17 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
     return settleAccount(u, req.body?.action === 'join' ? 'join' : 'code', req.body?.ambassador_id, partnerLinkedRef.fn);
   }));
   // Every waiting account at once, as suggested: agencies that look like one already on PairMundo join it, the rest get a code.
-  api.post('/admin/partner-accounts', requireRole('admin'), wrap(() => {
+  // The outreach agent runs this too, every morning.
+  const settleAllSuggested = () => {
     const done = [];
     for (const w of waitingAccounts()) {
       if (w.suggestion === 'waiting') continue;
       const out = settleAccount(getUser(w.id), w.suggestion === 'code' ? 'code' : 'join', w.suggestion?.join, partnerLinkedRef.fn);
       done.push({ name: w.name, email: w.email, ...out });
     }
-    return { done };
-  }));
+    return done;
+  };
+  api.post('/admin/partner-accounts', requireRole('admin'), wrap(() => ({ done: settleAllSuggested() })));
   api.post('/admin/partner-logins/:id', requireRole('admin'), wrap((req) => {
     const l = db.prepare('SELECT * FROM partner_logins WHERE id = ?').get(Number(req.params.id));
     if (!l) throw notFound();
@@ -604,5 +606,5 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
   };
 
   return { partnerOf, pendingLogin, releaseAutoCode, signupFields, afterSignup, ownView, earns, payRewards, sendRewardPayouts, payee, placementFees, placementCancelled, holdsContacts, coversPass, stripeEvent,
-    waitingAccounts, adminView, pendingLogins, setPartnerLinked: (fn) => { partnerLinkedRef.fn = fn; } };
+    waitingAccounts, settleAllSuggested, adminView, pendingLogins, setPartnerLinked: (fn) => { partnerLinkedRef.fn = fn; } };
 }

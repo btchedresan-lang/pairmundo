@@ -3198,6 +3198,7 @@ const ADMIN_MENU = [
     ['contacts', '🚫', 'Contact details', 'Automatic: contact details blocked in profiles, photos and messages. Warnings, suspensions and bans, with overrides.', 'contact_suspended'],
     ['certificates', '📄', 'Certificates', 'Childcare and first-aid certificates to check.', 'pending_certificates']]],
   ['Agencies & partners', [['ambassadors', '🤝', 'Agencies & ambassadors', 'Agency codes, ambassadors, payouts and agency emails.'],
+    ['outreach', '🤖', 'Outreach agent', 'Finds agencies and partners, writes to them, answers replies and looks after partner agencies, up to a booked call. Money, contracts and odd cases come to you.'],
     ['pipeline', '📈', 'Partnerships pipeline', null, null, '#/pipeline'],
     ['partners', '🧩', 'Partner offers', 'Offers shown on the placement checklist.'],
     ['referrals', '🔁', 'Referrals', 'People sent to a partner agency for help.'],
@@ -3280,6 +3281,84 @@ async function adminLaunchDay() {
   box.innerHTML = `${launch}${rows.length ? scheduledTable(rows, 'What') : '<p class="muted small" style="margin:0">Nothing scheduled right now.</p>'}`;
   wireCancel(box, adminLaunchDay);
 }
+// ---------- the outreach agent (server/outreach.js) ----------
+const whenAt = (d) => (d ? new Date(/Z$|T/.test(d) ? d : `${d.replace(' ', 'T')}Z`).toLocaleString(LANG, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+const OUT_KIND = { first: 'First email', revive: 'Re-engagement', follow_up: 'Follow-up', reply: 'Answer', nudge: 'Partner nudge', auto: 'Auto-reply', bounce: 'Bounce', unmatched: 'Unmatched' };
+const OUT_MODE = { approval: 'Approval: every email waits for your OK', auto: 'Running on its own', paused: 'Paused' };
+async function adminOutreach(head) {
+  const s = await api('/admin/outreach');
+  const who = (m) => (m.who ? `${m.who.kind === 'agency' ? `<a href="#/admin/ambassadors/${m.who.id}">${esc(m.who.name)}</a> <code>${esc(m.who.code)}</code>` : `<a href="#/pipeline/lead/${m.who.id}">${esc(m.who.name)}</a>`}${m.who.country ? ` · ${cname(m.who.country)}` : ''}` : '<span class="muted">Unknown sender</span>');
+  const card = (m) => `<div class="card" data-msg="${m.id}">
+    <div class="spread"><div><strong>${OUT_KIND[m.kind] || esc(m.kind)}</strong> to ${who(m)} <span class="muted small">${esc(m.email || 'in-app note only')}</span></div>
+      <span class="chip ${m.status === 'held' ? 'warn' : m.status === 'failed' ? 'warn' : ''}">${m.status === 'held' ? 'Needs you' : m.status === 'failed' ? 'Failed' : 'Waiting for your OK'}</span></div>
+    ${m.reason ? `<p class="small"><strong>Why it's yours:</strong> ${esc(m.reason)}</p>` : ''}${m.summary ? `<p class="small muted">They said: ${esc(m.summary)}</p>` : ''}${m.error ? `<p class="small">Error: ${esc(m.error)}</p>` : ''}
+    ${m.kind === 'reply' ? '' : `<div class="field"><label>Subject</label><input data-f="subject" value="${esc(m.subject || '')}"></div>`}
+    <div class="field"><label>Email</label><textarea data-f="text" rows="9">${esc(m.text || '')}</textarea></div>
+    ${m.note ? `<p class="small">In-app note too: <em>${esc(m.note)}</em></p>` : ''}
+    <p class="muted small">${m.image ? `Picture under the words: <a href="/media/email/${esc(m.image)}" target="_blank">${esc(m.image)}</a>. ` : ''}Your signature and the small unsubscribe line are added when it's sent.${m.thread?.onepager ? ` <a href="${esc(m.thread.onepager)}" target="_blank">Their one-pager</a>.` : ''}</p>
+    ${m.thread?.callsheet ? `<details><summary>Call sheet</summary><pre style="white-space:pre-wrap">${esc(m.thread.callsheet)}</pre></details>` : ''}
+    <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn sm" data-act="${m.kind === 'reply' ? 'send' : 'approve'}">${m.kind === 'reply' ? 'Send now' : 'Approve'}</button>
+      <button class="btn ghost sm" data-act="save">Save changes</button><button class="btn ghost sm" data-act="skip">Don't send</button>
+      ${m.status === 'held' && m.thread ? `<button class="btn ghost sm" data-thread="${m.thread.id}" data-t="handled">I answered myself</button>` : ''}
+      ${m.thread ? `<button class="btn ghost sm" data-thread="${m.thread.id}" data-t="stop">Stop this conversation</button>` : ''}</div></div>`;
+  const held = s.waiting.filter((m) => m.status === 'held'); const drafts = s.waiting.filter((m) => m.status !== 'held');
+  const h = s.health;
+  render(`${head}
+    <section class="admin-section"><div class="card"><div class="spread"><h2 style="margin:0">${s.mode === 'paused' ? '⏸️' : s.mode === 'auto' ? '🟢' : '🟡'} ${OUT_MODE[s.mode]}</h2>
+      <div class="row" style="gap:6px;flex-wrap:wrap">${['approval', 'auto', 'paused'].filter((x) => x !== s.mode).map((x) => `<button class="btn ${x === 'paused' ? 'ghost' : 'secondary'} sm" data-mode="${x}">${{ approval: 'Approve every email', auto: 'Let it run on its own', paused: 'Pause' }[x]}</button>`).join('')}</div></div>
+      ${s.paused_reason ? `<p><strong>Why it paused:</strong> ${esc(s.paused_reason)}</p>` : ''}
+      <div class="kpi-row" style="margin-top:12px">
+        <div class="kpi ${s.mailbox ? 'clear' : 'attention'}"><div class="kpi-label">Mailbox</div><div class="small">${s.mailbox ? esc(s.mailbox) : 'Not connected yet: it only drafts'}</div></div>
+        <div class="kpi ${s.ai ? 'clear' : 'attention'}"><div class="kpi-label">Writing and replies</div><div class="small">${s.ai ? 'Claude is on' : 'Templates only: set ANTHROPIC_API_KEY'}</div></div>
+        <div class="kpi"><div class="kpi-label">New emails today</div><div class="kpi-num">${s.sent_today} / ${s.cap_today}</div></div>
+        <div class="kpi"><div class="kpi-label">Queued</div><div class="kpi-num">${s.queued}</div></div>
+        <div class="kpi"><div class="kpi-label">Leads ready</div><div class="kpi-num">${s.leads_ready}</div></div></div>
+      <p class="muted small">${s.started_on ? `Warm-up started ${fmtDate(s.started_on)}: 5 new emails a day in week 1, 10 in week 2, 20 in week 3, then your cap. ${s.mode === 'approval' && !s.keep_approval && s.auto_on ? `It runs on its own from ${fmtDate(s.auto_on)} unless you keep approving.` : ''}` : 'Warm-up starts the day the mailbox is connected.'}
+        It writes on weekdays, 9:00 to 16:30 in each agency's own time, 4 minutes apart at least. Follow-ups go on day 4 and day 10, then it stops. Threads: ${Object.entries(s.threads).map(([k, v]) => `${v} ${k}`).join(', ') || 'none yet'}.</p>
+      <form id="outSettings" class="form-grid">
+        <div class="field"><label>New emails a day after warm-up (max ${s.max_cap})</label><input name="daily_cap" type="number" min="1" max="${s.max_cap}" value="${s.daily_cap}"></div>
+        <div class="field"><label>Your booking link</label><input name="calendar_url" value="${esc(s.calendar_url)}"></div>
+        <div class="field"><label>Where escalations and the daily summary go</label><input name="notify_email" type="email" value="${esc(s.notify_email)}"></div>
+        <div class="field"><label>&nbsp;</label><button class="btn sm">Save settings</button></div></form>
+      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost sm" data-job="test">Test mailbox</button><button class="btn ghost sm" data-job="tick">Run now</button>
+        <button class="btn ghost sm" data-job="health">Check partner agencies now</button><button class="btn ghost sm" data-job="scout">Scout now</button><button class="btn ghost sm" data-job="digest">Send me the summary now</button></div></div></section>
+    ${held.length ? `<section class="admin-section"><h2 class="section-title">Needs you (${held.length})</h2><p class="muted small">Money, contracts and unusual cases. The agent paused the conversation and suggests an answer: send it, change it, or answer from the mailbox yourself.</p>${held.map(card).join('')}</section>` : ''}
+    <section class="admin-section"><div class="spread"><h2 class="section-title">Waiting for your OK (${drafts.length})</h2>${drafts.some((m) => m.status === 'draft') ? '<button class="btn sm" id="approveAll">Approve all</button>' : ''}</div>
+      ${drafts.length ? drafts.map(card).join('') : `<p class="muted">${s.mode === 'auto' ? 'Nothing: it sends on its own now.' : 'Nothing right now.'}</p>`}</section>
+    <section class="admin-section"><div class="card table-wrap"><h2>Partner agencies${h ? ` <span class="muted small">checked ${whenAt(h.at)}</span>` : ''}</h2>
+      <p class="muted small">Every Monday: au pairs against the ${50} goal, finished profiles, families, placements and when they last opened PairMundo. Quiet ones get a nudge by email and in-app note, at most once every 14 days. Waiting accounts are settled as suggested and "Works as" is filled in from the pipeline.</p>
+      ${h ? `${h.settled?.length ? `<p class="small">Accounts settled: ${h.settled.map((x) => esc(x.name)).join(', ')}</p>` : ''}${h.works_as?.length ? `<p class="small">"Works as" set: ${h.works_as.map(esc).join(', ')}</p>` : ''}${h.logins?.length ? `<p class="small">Logins waiting: ${h.logins.map(esc).join('; ')}</p>` : ''}
+        <table><tr><th>Agency</th><th>Au pairs</th><th>Profiles</th><th>Families</th><th>Placements</th><th>New (14 d)</th><th>Last seen</th><th>What needs a push</th></tr>
+        ${h.rows.map((r) => `<tr><td><a href="#/admin/ambassadors/${r.id}">${esc(r.name)}</a> <code>${esc(r.code)}</code>${r.account ? '' : ' <span class="chip warn">no account</span>'}</td><td>${r.aupairs} / 50</td><td>${r.profiles}</td><td>${r.families}</td><td>${r.placements}</td><td>${r.new_14d}</td>
+          <td>${r.last_seen_days == null ? '—' : `${r.last_seen_days} d ago`}</td><td class="small">${r.issues.length ? r.issues.map(esc).join('; ') : '✅ On track'}</td></tr>`).join('')}</table>` : '<p class="muted">Not checked yet. Press "Check partner agencies now".</p>'}</div></section>
+    <section class="admin-section"><div class="card table-wrap"><h2>Recent emails</h2>
+      ${s.recent.length ? `<table><tr><th>When</th><th></th><th>Who</th><th>What</th></tr>${s.recent.map((m) => `<tr><td class="small">${whenAt(m.sent_at || m.created_at)}</td><td>${m.direction === 'in' ? '⬅️' : '➡️'} ${OUT_KIND[m.kind] || esc(m.kind)}</td>
+        <td>${who(m)}<div class="muted small">${esc(m.email || '')}</div></td><td class="small">${m.direction === 'in' ? `<strong>${esc(m.category || '')}</strong> ${esc(m.summary || m.subject || '')}` : esc(m.subject || '')}
+        <details><summary>Read</summary><pre style="white-space:pre-wrap">${esc(m.text || '')}</pre></details></td></tr>`).join('')}</table>` : '<p class="muted">Nothing sent or received yet.</p>'}</div></section>
+    <section class="admin-section cols-2"><div class="card table-wrap"><h2>Do not contact (${s.suppression.length})</h2>
+      <p class="muted small">Unsubscribes, bounces and anyone who asked us to stop. Nobody here is ever emailed by the agent. Add an address, or a domain to stop a whole organisation.</p>
+      <form id="supAdd" class="row" style="gap:6px"><input name="value" placeholder="name@agency.com or agency.com"><button class="btn sm">Add</button></form>
+      <table>${s.suppression.map((x) => `<tr><td>${esc(x.value)}${x.kind === 'domain' ? ' <span class="chip">whole domain</span>' : ''}<div class="muted small">${esc(x.reason || '')} · ${fmtTime(x.created_at)}</div></td><td><button class="btn ghost sm" data-unsup="${x.id}">Remove</button></td></tr>`).join('')}</table></div>
+      <div class="card"><h2>What it did lately</h2>${s.scout ? `<p class="small">Last scouting (${esc(s.scout.region)}): ${s.scout.added.length ? s.scout.added.map(esc).join(', ') : 'nothing new'}.</p>` : ''}
+        <ul class="small">${s.events.map((e) => `<li>${fmtTime(e.created_at)}: ${esc(e.body)}</li>`).join('') || '<li class="muted">Nothing yet.</li>'}</ul></div></section>`);
+  const reload = () => adminOutreach(head);
+  const act = async (fn, ok) => { try { const r = await fn(); if (ok) toast(typeof ok === 'function' ? ok(r) : ok); reload(); } catch (e) { toast(e.message); } };
+  document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => act(() => api('/admin/outreach/settings', { method: 'POST', body: { mode: b.dataset.mode } }), 'Saved.'); });
+  document.getElementById('outSettings').onsubmit = (e) => { e.preventDefault(); const f = formData(e.target); act(() => api('/admin/outreach/settings', { method: 'POST', body: { ...f, daily_cap: Number(f.daily_cap) } }), 'Saved.'); };
+  document.querySelectorAll('[data-job]').forEach((b) => { b.onclick = () => act(() => (b.dataset.job === 'test' ? api('/admin/outreach/test', { method: 'POST' }) : api('/admin/outreach/run', { method: 'POST', body: { job: b.dataset.job } })),
+    (r) => (b.dataset.job === 'test' ? `Connected. A test email went to ${r.to}.` : b.dataset.job === 'scout' ? `Scouted ${r.region}: ${r.added.length} new.` : 'Done.')); });
+  document.querySelectorAll('[data-msg]').forEach((c) => c.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => {
+    const body = { action: b.dataset.act, text: c.querySelector('[data-f="text"]').value };
+    const sub = c.querySelector('[data-f="subject"]'); if (sub) body.subject = sub.value;
+    act(() => api(`/admin/outreach/messages/${c.dataset.msg}`, { method: 'POST', body }), { approve: 'Approved: it goes out in its window.', send: 'Sent.', save: 'Saved.', skip: 'Dropped.' }[b.dataset.act]);
+  }; }));
+  document.querySelectorAll('[data-thread]').forEach((b) => { b.onclick = () => act(() => api(`/admin/outreach/threads/${b.dataset.thread}`, { method: 'POST', body: { action: b.dataset.t } }), 'Done.'); });
+  const all = document.getElementById('approveAll');
+  if (all) all.onclick = () => act(() => api('/admin/outreach/approve-all', { method: 'POST' }), (r) => `Approved ${r.approved}.`);
+  document.getElementById('supAdd').onsubmit = (e) => { e.preventDefault(); act(() => api('/admin/outreach/suppression', { method: 'POST', body: formData(e.target) }), 'Added.'); };
+  document.querySelectorAll('[data-unsup]').forEach((b) => { b.onclick = () => act(() => api(`/admin/outreach/suppression/${b.dataset.unsup}`, { method: 'DELETE' }), 'Removed.'); });
+}
+
 views.admin = async ([tab = 'overview', id], qs) => {
   if (me.user.role !== 'admin') return go('#/');
   const info = adminTitle(tab);
@@ -3287,6 +3366,7 @@ views.admin = async ([tab = 'overview', id], qs) => {
   if (tab === 'overview') return adminOverview(head);
   if (tab === 'messages') return adminMessages(head, qs);
   if (tab === 'meetups') return adminMeetups(head);
+  if (tab === 'outreach') return adminOutreach(head);
   if (tab === 'community') return adminCommunity(head, qs);
   if (tab === 'users') {
     const showDemo = qs?.get('demo') === '1';
