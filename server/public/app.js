@@ -4047,7 +4047,7 @@ const toCents = (v) => (v == null ? '' : (v / 100).toFixed(2).replace(/\.00$/, '
 views.pipeline = async ([tab = 'today', id], qs) => {
   if (!isStaff()) return go('#/');
   const admin = me.user.role === 'admin';
-  const tabs = { today: 'Today', leads: 'All partners', families: 'Families', import: 'Import', report: 'Weekly report', pay: admin ? 'Pay & team' : 'Your pay', ...(admin ? { hiring: 'Hiring' } : {}) };
+  const tabs = { today: 'Today', leads: 'All partners', families: 'Families', materials: 'Your code & materials', import: 'Import', report: 'Weekly report', pay: admin ? 'Pay & team' : 'Your pay', ...(admin ? { hiring: 'Hiring' } : {}) };
   const head = `${admin ? adminShell(tab === 'hiring' ? 'hiring' : 'pipeline') : ''}<h1>Partnerships</h1><div class="row" style="margin-bottom:16px">${Object.entries(tabs).map(([k, v]) =>
     `<a class="btn ${k === tab || (tab === 'lead' && k === 'leads') ? '' : 'ghost'} sm" href="#/pipeline/${k}">${v}</a>`).join('')}</div>`;
   if (tab === 'lead') return pipelineLead(head, id);
@@ -4055,6 +4055,7 @@ views.pipeline = async ([tab = 'today', id], qs) => {
   if (tab === 'report') return pipelineReport(head, qs);
   if (tab === 'pay') return pipelinePay(head, qs);
   if (tab === 'families') return pipelineFamilies(head, qs);
+  if (tab === 'materials') return pipelineMaterials(head, qs);
   if (tab === 'hiring' && admin) return pipelineHiring(head, id, qs);
   const owner = qs.get('owner') ?? (admin ? '' : 'me');
   const p = await api(`/pipeline?${new URLSearchParams({ ...(qs.get('stage') ? { stage: qs.get('stage') } : {}), ...(qs.get('q') ? { q: qs.get('q') } : {}), ...(owner ? { owner } : {}) })}`);
@@ -4238,6 +4239,70 @@ async function pipelineFamilies(head, qs) {
   document.getElementById('famMonth').onchange = (e) => sel('month', e.target.value);
   const u = document.getElementById('famUser');
   if (u) u.onchange = (e) => sel('user', e.target.value);
+}
+
+// Your own code and your partners' codes, each with its link, QR code and ready-made materials to print or post.
+async function pipelineMaterials(head, qs) {
+  const d = await api('/pipeline/materials');
+  const code = d.codes.find((c) => c.code === qs.get('code')) || d.codes[0];
+  const lang = d.langs[qs.get('lang')] ? qs.get('lang') : 'en';
+  const sel = (k, v) => go(`#/pipeline/materials?${new URLSearchParams({ ...(code ? { code: code.code } : {}), lang, [k]: v })}`);
+  const own = !d.has_own ? `<div class="card"><h3>Make your own code</h3><p>Your own link and QR code, for families you meet yourself: in parent groups, at preschools, at events. Families who join with it get 30 free days of the Family Pass, and count for you.</p>
+    <div class="row"><input id="ownCode" placeholder="Pick a code, like LIISE (optional)" maxlength="12" style="flex:1;min-width:200px;text-transform:uppercase"><button class="btn sm" id="makeOwn">Make my code</button></div>
+    <p class="muted small">3 to 12 letters or digits. Leave it empty and we make one from your first name. It can't be changed later.</p></div>` : '';
+  if (!code) {
+    render(`${head}${own}<div class="empty">No codes yet. Make your own above, or open a partner and press "Make their code".</div>`);
+  } else {
+    const url = (kind, extra = '') => `/api/pipeline/materials/${encodeURIComponent(code.code)}/${kind}.svg?lang=${lang}${extra}`;
+    render(`${head}${own}
+    <div class="card"><div class="row"><label>Code</label><select id="matCode" style="width:auto">${opts(Object.fromEntries(d.codes.map((c) => [c.code, `${c.code} · ${c.name}`])), code.code)}</select>
+      <label>Language</label><select id="matLang" style="width:auto">${opts(d.langs, lang)}</select></div>
+      <div class="row" style="align-items:flex-start;gap:20px;margin-top:12px">
+        <img src="/api/pipeline/materials/${encodeURIComponent(code.code)}/qr.svg" alt="QR code for ${esc(code.code)}" style="width:150px;height:150px;border:1px solid var(--line);border-radius:8px">
+        <div style="flex:1;min-width:220px"><p><strong>${esc(code.name)}</strong>${code.gift_days ? ` · ${code.gift_days} free Family Pass days for families who join with it` : ''}</p>
+          <div class="row"><input id="matLink" readonly value="${esc(code.link)}" style="flex:1"><button class="btn sm" id="copyMatLink">Copy link</button></div>
+          <p class="row" style="margin-top:8px"><a class="btn ghost sm" href="/api/pipeline/materials/${encodeURIComponent(code.code)}/qr.svg?download=1">⬇ QR code (SVG, for print)</a>
+            <button class="btn ghost sm" data-png="/api/pipeline/materials/${encodeURIComponent(code.code)}/qr.svg" data-name="PairMundo-QR-${esc(code.code)}" data-size="1200">⬇ QR code (PNG)</button></p></div></div></div>
+    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">
+      ${Object.entries(d.kinds).map(([k, label]) => `<div class="card" style="margin:0"><h3 style="margin-top:0">${esc(label)}</h3>
+        <img src="${url(k)}" alt="${esc(label)}" style="width:100%;border:1px solid var(--line);border-radius:8px;background:#fff" loading="lazy">
+        <div class="row" style="margin-top:8px"><button class="btn sm" data-png="${url(k)}" data-name="PairMundo-${k}-${esc(code.code)}-${lang}">⬇ PNG</button>
+          <a class="btn ghost sm" href="${url(k, '&download=1')}">⬇ SVG</a>${k === 'poster' ? `<button class="btn ghost sm" data-print="${url(k)}">🖨 Print or PDF</button>` : ''}</div></div>`).join('')}</div>
+    <div class="card"><h3>Ready-to-paste posts</h3><p class="muted small">Ask the group admin before posting. In Sweden, posts you're paid for need an ad label, like #reklam.</p>
+      ${code.captions[lang].map(([title, text], i) => `<div class="field"><label>${esc(title)}</label><textarea rows="6" id="cap${i}" readonly>${esc(text)}</textarea>
+        <button class="btn ghost sm" data-copy="cap${i}">Copy</button></div>`).join('')}</div>
+    <div class="card"><h3>Where these work</h3><ul class="small">
+      <li><strong>Poster:</strong> preschool and school notice boards, libraries, cafés, international churches and expat events. Print at A4, or A5 for handouts.</li>
+      <li><strong>Square post:</strong> Facebook groups for Stockholm parents and expats, and Instagram.</li>
+      <li><strong>Story:</strong> Instagram and Facebook stories, and WhatsApp status.</li>
+      <li><strong>Partner codes:</strong> pick a partner above to make the same materials with their code, to hand to the partner for their families.</li></ul></div>`);
+    document.getElementById('matCode').onchange = (e) => sel('code', e.target.value);
+    document.getElementById('matLang').onchange = (e) => sel('lang', e.target.value);
+    document.getElementById('copyMatLink').onclick = async () => { try { await navigator.clipboard.writeText(code.link); } catch { document.getElementById('matLink').select(); document.execCommand('copy'); } toast('Copied'); };
+    document.querySelectorAll('[data-copy]').forEach((b) => { b.onclick = async () => { const t = document.getElementById(b.dataset.copy); try { await navigator.clipboard.writeText(t.value); } catch { t.select(); document.execCommand('copy'); } toast('Copied'); }; });
+    document.querySelectorAll('[data-png]').forEach((b) => { b.onclick = () => svgToPng(b.dataset.png, b.dataset.name, Number(b.dataset.size) || 0).catch((err) => toast(err.message)); });
+    document.querySelectorAll('[data-print]').forEach((b) => { b.onclick = () => {
+      const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print');
+      w.document.write(`<!doctype html><title>PairMundo poster</title><style>@page{size:A4;margin:0}html,body{margin:0}img{width:100%;height:100vh;object-fit:contain;display:block}</style><img src="${b.dataset.print}" onload="setTimeout(()=>print(),300)">`);
+      w.document.close();
+    }; });
+  }
+  const make = document.getElementById('makeOwn');
+  if (make) make.onclick = async () => { try { const r = await api('/pipeline/my-code', { method: 'POST', body: { code: document.getElementById('ownCode').value } }); toast(`Your code is ${r.code}`); go(`#/pipeline/materials?code=${r.code}`); } catch (err) { toast(err.message); } };
+}
+/** Turns one of our SVGs into a PNG download, at its own size (or size x size for a QR code). */
+async function svgToPng(url, name, size) {
+  const text = await (await fetch(url, { credentials: 'same-origin' })).text();
+  const blobUrl = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml' }));
+  try {
+    const img = await new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => fail(new Error('Could not draw the image')); i.src = blobUrl; });
+    const w = size || img.naturalWidth || 1080; const h = size || img.naturalHeight || 1080;
+    const c = Object.assign(document.createElement('canvas'), { width: w, height: h });
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
+    const png = await new Promise((ok) => c.toBlob(ok, 'image/png'));
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(png), download: `${name}.png` });
+    document.body.append(a); a.click(); a.remove();
+  } finally { URL.revokeObjectURL(blobUrl); }
 }
 
 async function pipelinePay(head, qs) {
