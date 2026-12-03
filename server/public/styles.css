@@ -77,6 +77,12 @@ textarea { min-height: 90px; resize: vertical; }
 .chip { padding: 3px 10px; border-radius: 999px; background: var(--brand-soft); color: var(--ink); font-size: .82rem; }
 .chip.ok { background: var(--ok-soft); color: var(--ok); }
 .chip.warn { background: var(--warn-soft); color: var(--warn); }
+.steps-mini { display: flex; gap: 3px; margin: 6px 0 2px; max-width: 150px; }
+.steps-mini i { flex: 1; height: 5px; border-radius: 3px; background: var(--line); }
+.steps-mini i.on { background: var(--brand); }
+.steps-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; list-style: none; padding: 0; margin: 4px 0 12px; color: var(--muted, #667); }
+.steps-legend li { display: flex; align-items: center; gap: 6px; }
+.steps-legend b { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--brand-soft); color: var(--ink); font-size: .75rem; }
 .chip-toggle { cursor: pointer; border: 1px solid var(--line); background: transparent; font: inherit; }
 .chip-toggle.on { background: var(--brand); color: var(--brand-ink); border-color: var(--brand); }
 

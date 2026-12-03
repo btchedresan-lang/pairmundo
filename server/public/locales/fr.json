@@ -1354,5 +1354,20 @@
   "Add a card before your first placement. Nothing is charged now. Family and au pair can share contact details once the fee is paid.": "Ajoutez une carte avant votre premier placement. Rien n'est débité maintenant. Famille et au pair peuvent échanger leurs coordonnées une fois les frais payés.",
   "Add a card": "Ajouter une carte",
   "Thank you! Your card is saved.": "Merci ! Votre carte est enregistrée.",
-  "A placement fee is waiting for your card. The family and au pair can share contact details once it is paid. Check your card under Manage billing.": "Des frais de placement attendent votre carte. La famille et l'au pair pourront échanger leurs coordonnées une fois payés. Vérifiez votre carte dans Gérer la facturation."
+  "A placement fee is waiting for your card. The family and au pair can share contact details once it is paid. Check your card under Manage billing.": "Des frais de placement attendent votre carte. La famille et l'au pair pourront échanger leurs coordonnées une fois payés. Vérifiez votre carte dans Gérer la facturation.",
+  "Everyone you invited through PairMundo, and everyone who signed up with your link or code. Check their status, and contact anyone who hasn't moved forward.": "Toutes les personnes que vous avez invitées via PairMundo, et toutes celles qui se sont inscrites avec votre lien ou votre code. Vérifiez leur statut et contactez celles qui n'ont pas avancé.",
+  "People you sent a link to show up here once they sign up.": "Les personnes à qui vous avez envoyé un lien apparaissent ici dès qu'elles s'inscrivent.",
+  "Status steps": "Étapes du statut",
+  "Invited": "Invité",
+  "Signed up": "Inscrit",
+  "Profile live": "Profil en ligne",
+  "Placed": "Placé",
+  "Step {n} of {total}": "Étape {n} sur {total}",
+  "Next: they create their account from your invitation or link.": "Ensuite : créer son compte depuis votre invitation ou votre lien.",
+  "Next: they confirm their email.": "Ensuite : confirmer son e-mail.",
+  "Next: they add a photo and About me, and their profile goes live.": "Ensuite : ajouter une photo et « À propos de moi », et le profil passe en ligne.",
+  "Next: they verify their ID in the app.": "Ensuite : vérifier son identité dans l'appli.",
+  "Next: a placement with a family or au pair.": "Ensuite : un placement avec une famille ou un(e) au pair.",
+  "Done: placed with a family or au pair.": "Terminé : placé avec une famille ou un(e) au pair.",
+  "Aim: {goal} live au pairs, so families in your space have a real choice": "Objectif : {goal} au pairs en ligne, pour que vos familles aient un vrai choix"
 }

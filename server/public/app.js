@@ -889,7 +889,8 @@ views.agency = async () => {
             <div class="row"><input id="${id}" readonly value="${esc(v || amb.link)}" style="flex:1"><button class="btn sm" data-copylink="${id}">${tr('Copy')}</button></div></div>`).join('')}
           <p class="muted small">${tr('Signing up in the app instead? They type your code {code}.', { code: `<strong>${esc(amb.code)}</strong>` })}</p></div></div></div>
     <div class="card"><h2>${tr('Track invitations and sign-ups')}</h2>
-      <p class="muted small">${tr('Everyone you invited and everyone who joined with your code or links, with how far they got. Follow up with those who are stuck.')}</p>
+      <p class="muted small">${tr('Everyone you invited through PairMundo, and everyone who signed up with your link or code. Check their status, and contact anyone who hasn\'t moved forward.')}</p>
+      <p class="muted small">${tr('People you sent a link to show up here once they sign up.')}</p>
       <div id="agencyContacts"><p class="muted">${tr('Loading…')}</p></div></div>
     <div class="card" id="agencyMeetups"><h2>☕ ${tr('Meetups for your au pairs')}</h2><p class="muted">${tr('Loading…')}</p></div>
     ${amb.network ? `<div class="card"><h2>🤝 ${tr('Partner agencies')}</h2><p>${tr('Find agencies to work with, like a sending agency for your families or a host agency for your au pairs. Partners share their spaces, and you can show memberships like IAPA.')}</p>
@@ -1636,14 +1637,24 @@ async function loadAgencyContacts() {
   const box = document.getElementById('agencyContacts'); if (!box) return;
   const { goal, aupairs_live: n, contacts } = await api('/agency/contacts');
   const bar = document.getElementById('goalBar');
-  if (bar) bar.innerHTML = `<div class="spread small"><strong>${trn(n, '{n} au pair live', '{n} au pairs live')} / ${goal}</strong><span class="muted">${n >= goal ? `🎉 ${tr('Goal reached!')}` : tr('Aim: {goal} au pairs families can see', { goal })}</span></div>
+  if (bar) bar.innerHTML = `<div class="spread small"><strong>${trn(n, '{n} au pair live', '{n} au pairs live')} / ${goal}</strong><span class="muted">${n >= goal ? `🎉 ${tr('Goal reached!')}` : tr('Aim: {goal} live au pairs, so families in your space have a real choice', { goal })}</span></div>
     <div style="height:10px;border-radius:6px;background:var(--line,#e3e6f0);overflow:hidden;margin:6px 0 14px"><i style="display:block;height:100%;width:${Math.min(100, Math.round((n / goal) * 100))}%;background:var(--brand,#4f46e5)"></i></div>`;
+  // The steps a contact goes through, in order. Each row shows how far it got and what comes next.
+  const steps = ['invited', 'signed_up', 'confirmed', 'live', 'verified', 'placed'];
+  const stepName = { invited: tr('Invited'), signed_up: tr('Signed up'), confirmed: tr('Email confirmed'), live: tr('Profile live'), verified: tr('ID verified'), placed: tr('Placed') };
   const label = { invited: tr('Invited, not signed up yet'), signed_up: tr('Signed up, email not confirmed'), confirmed: tr('Needs a photo and About me'), live: tr('Profile live'), verified: tr('Profile live, ID verified'), placed: tr('Placed') };
+  const next = { invited: tr('Next: they create their account from your invitation or link.'), signed_up: tr('Next: they confirm their email.'),
+    confirmed: tr('Next: they add a photo and About me, and their profile goes live.'), live: tr('Next: they verify their ID in the app.'),
+    verified: tr('Next: a placement with a family or au pair.'), placed: tr('Done: placed with a family or au pair.') };
   const chip = { invited: '', signed_up: 'warn', confirmed: 'warn', live: 'ok', verified: 'ok', placed: 'ok' };
-  box.innerHTML = contacts.length ? `<div class="table-wrap"><table><tr><th>${tr('Person')}</th><th>${tr('Type')}</th><th>${tr('How')}</th><th>${tr('Date')}</th><th>${tr('Status')}</th></tr>
-    ${contacts.map((c) => `<tr><td>${esc(c.name || '')}${c.name ? '<br>' : ''}<span class="muted small">${esc(c.email)}</span></td><td>${c.role === 'aupair' ? tr('Au pair') : tr('Family')}</td>
-      <td class="small">${c.method === 'email' ? tr('Email invite') : tr('Code or link')}</td><td class="small">${esc(String(c.date).slice(0, 10))}</td>
-      <td><span class="chip ${chip[c.status]}">${label[c.status]}</span></td></tr>`).join('')}</table></div>`
+  const progress = (st) => { const at = steps.indexOf(st) + 1;
+    return `<div class="steps-mini" aria-hidden="true">${steps.map((_, i) => `<i class="${i < at ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="muted small">${tr('Step {n} of {total}', { n: at, total: steps.length })}. ${next[st]}</div>`; };
+  const legend = `<p class="small" style="margin:4px 0 0"><strong>${tr('Status steps')}</strong></p><ol class="steps-legend small">${steps.map((st, i) => `<li><b>${i + 1}</b> ${stepName[st]}</li>`).join('')}</ol>`;
+  box.innerHTML = contacts.length ? `${legend}<div class="table-wrap"><table><tr><th>${tr('Person')}</th><th>${tr('Type')}</th><th>${tr('How')}</th><th>${tr('Date')}</th><th>${tr('Status')}</th></tr>
+    ${contacts.map((c) => `<tr><td>${esc(c.name || '')}${c.name ? '<br>' : ''}<span class="muted small">${esc(c.email)}</span></td><td style="white-space:nowrap">${c.role === 'aupair' ? tr('Au pair') : tr('Family')}</td>
+      <td class="small">${c.method === 'email' ? tr('Email invite') : tr('Code or link')}</td><td class="small" style="white-space:nowrap">${esc(String(c.date).slice(0, 10))}</td>
+      <td title="${esc(next[c.status])}"><span class="chip ${chip[c.status]}">${label[c.status]}</span>${progress(c.status)}</td></tr>`).join('')}</table></div>`
     : `<p class="muted">${tr('Nobody yet. Send your first invitation above, or share your links.')}</p>`;
 }
 
