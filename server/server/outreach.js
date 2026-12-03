@@ -34,6 +34,9 @@ const ONEPAGER_CAPTION = { en: 'Your one-page overview', es: 'Tu resumen de una 
 const CHASE_AFTER = 4;
 /** At most one nudge per partner agency in this many days. */
 export const NUDGE_EVERY = 14;
+/** Regular check-ins with every onboarded agency: a welcome one a week after they join, then monthly, with a call offered every third time. */
+export const CHECKIN_FIRST = 7;
+export const CHECKIN_EVERY = 30;
 const GOAL = 50;
 const APPROVAL_DAYS = 7;
 const HOME_TZ = 'Europe/Stockholm';
@@ -57,7 +60,7 @@ const FREEMAIL = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.es'
 const REGIONS = ['Spain and Portugal', 'Germany, Austria and Switzerland', 'France and Belgium', 'Sweden, Norway, Denmark and Finland', 'Mexico, Colombia and Peru',
   'Poland, Czechia, Hungary and Romania', 'South Africa, Zimbabwe, Kenya and Uganda', 'the Philippines, Indonesia and Thailand', 'the United States and Canada',
   'Italy and the Netherlands', 'Brazil, Argentina and Chile', 'Ukraine, Georgia and Türkiye', 'the United Kingdom and Ireland', 'Australia and New Zealand'];
-const COLD = ['first', 'revive', 'follow_up', 'nudge'];
+const COLD = ['first', 'revive', 'follow_up', 'nudge', 'checkin'];
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -234,7 +237,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
         leadLog(t.lead_id, 'email', `Sent "${mail.subject}" (${m.kind.replace('_', '-')}).`);
       }
     } else db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ? WHERE id = ?").run(iso(), m.id);
-    if (m.kind === 'nudge') {
+    if (m.kind === 'nudge' || m.kind === 'checkin') {
       const a = agencyOf(t);
       if (a) {
         db.prepare("UPDATE ambassadors SET nudge_emailed_at = datetime('now') WHERE id = ?").run(a.id);
@@ -253,7 +256,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       if (!t || t.status === 'stopped') { db.prepare("UPDATE outreach_messages SET status = 'skipped', reason = 'Conversation stopped' WHERE id = ?").run(m.id); continue; }
       const cold = COLD.includes(m.kind);
       // A follow-up written before they answered is no longer right.
-      if (cold && m.kind !== 'nudge' && t.last_reply_at && t.last_reply_at > m.created_at.replace(' ', 'T')) {
+      if (cold && !['nudge', 'checkin'].includes(m.kind) && t.last_reply_at && t.last_reply_at > m.created_at.replace(' ', 'T')) {
         db.prepare("UPDATE outreach_messages SET status = 'skipped', reason = 'They replied first' WHERE id = ?").run(m.id); continue;
       }
       if (!inWindow(t, cold ? 'cold' : 'reply')) continue;
@@ -481,7 +484,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
 
   // ---------- partner care ----------
   const health = async ({ nudge = true } = {}) => {
-    const out = { settled: [], works_as: [], nudged: [], logins: [], rows: [] };
+    const out = { settled: [], works_as: [], nudged: [], checked_in: [], logins: [], rows: [] };
     if (settleWaitingAccounts) {
       try { out.settled = settleWaitingAccounts() || []; } catch (e) { event('error', `Settling accounts: ${e.message}`); }
     }
@@ -506,19 +509,36 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       if (!a.network_side) issues.push('"Works as" is not set (sending, host or both)');
       out.rows.push({ id: a.id, name: a.name, code: a.code, country: a.country, account: !!a.user_id, side: a.network_side || null, aupairs: s.aupairs, profiles: s.profiles,
         families: s.families, placements: s.placements, new_14d: recent, last_seen_days: quietDays, issues, nudged_at: a.nudge_emailed_at });
-      if (!nudge || !issues.length) continue;
-      // The goal is reached and they're active: leave them be.
-      if (s.aupairs >= GOAL && recent > 0 && (quietDays ?? 0) < 14) continue;
-      if (a.nudge_emailed_at && daysBetween(a.nudge_emailed_at.slice(0, 10), day()) < NUDGE_EVERY) continue;
+      const row = out.rows.at(-1);
+      // Every agency hears from us: a push when something needs it (at most every 14 days), otherwise a check-in a week
+      // after joining and then monthly. nudge_emailed_at is the last time we wrote to them, whichever it was.
+      const sinceLast = a.nudge_emailed_at ? daysBetween(a.nudge_emailed_at.slice(0, 10), day()) : null;
+      const sinceJoin = daysBetween(String(a.created_at || day()).slice(0, 10), day());
+      const onTrack = !issues.length || (s.aupairs >= GOAL && recent > 0 && (quietDays ?? 0) < 14);
+      // Agencies that need a push alternate: a nudge, then a check-in (so it never feels like nagging).
+      const lastKind = db.prepare("SELECT m.kind FROM outreach_messages m JOIN outreach_threads t ON t.id = m.thread_id WHERE t.ambassador_id = ? AND m.kind IN ('nudge', 'checkin') AND m.status = 'sent' ORDER BY m.id DESC LIMIT 1").get(a.id)?.kind;
+      const kind = !onTrack ? (sinceLast == null || sinceLast >= NUDGE_EVERY ? (lastKind === 'nudge' ? 'checkin' : 'nudge') : null)
+        : (sinceLast == null ? sinceJoin >= CHECKIN_FIRST : sinceLast >= CHECKIN_EVERY) ? 'checkin' : null;
+      row.next = kind ? 'now' : sinceLast == null ? `in ${CHECKIN_FIRST - sinceJoin} d` : `in ${Math.max(1, (onTrack ? CHECKIN_EVERY : NUDGE_EVERY) - sinceLast)} d`;
+      if (!nudge || !kind) continue;
       const to = a.account_email || a.invite_email;
       let th = db.prepare("SELECT * FROM outreach_threads WHERE ambassador_id = ? AND purpose = 'partner' ORDER BY id DESC").get(a.id);
-      if (th && pending(th).some((m) => m.kind === 'nudge')) continue;
+      if (th && pending(th).some((m) => ['nudge', 'checkin'].includes(m.kind))) continue;
       if (to && suppressed(to)) continue;
+      // An open conversation with them (a question we're answering, or one with Badji) beats a scheduled email.
+      if (th && ['escalated', 'replied'].includes(th.status) && th.last_reply_at && daysBetween(th.last_reply_at.slice(0, 10), day()) < NUDGE_EVERY) continue;
       th ??= newThread({ ambassadorId: a.id, email: to || `agency-${a.id}@no-email.invalid`, purpose: 'partner' });
       let n = null;
-      try { n = await brain.nudge({ agency: { ...a, lang: langOf(a) }, stats: s.line, issues, calendar: calendar() }); } catch (e) { event('error', `Nudge for ${a.name}: ${e.message}`); }
-      n ??= fallbackNudge(a, s);
-      const msg = { kind: 'nudge', subject: n.subject, text: n.text, image: MEDIA[n.image] ? n.image : 'we-upload-your-au-pairs.jpg', note: (n.in_app_note || '').slice(0, 240) || null };
+      if (kind === 'nudge') {
+        try { n = await brain.nudge({ agency: { ...a, lang: langOf(a) }, stats: s.line, issues, calendar: calendar() }); } catch (e) { event('error', `Nudge for ${a.name}: ${e.message}`); }
+        n ??= fallbackNudge(a, s);
+      } else {
+        const done = db.prepare("SELECT COUNT(*) n FROM outreach_messages WHERE thread_id = ? AND kind = 'checkin' AND status = 'sent'").get(th.id).n;
+        const args = { agency: { ...a, lang: langOf(a) }, stats: s.line, issues, calendar: calendar(), welcome: sinceLast == null, offerCall: done % 3 === 2 || sinceLast == null, history: historyOf(th) };
+        try { n = await brain.checkin(args); } catch (e) { event('error', `Check-in for ${a.name}: ${e.message}`); }
+        n ??= fallbackCheckin(a, s, args);
+      }
+      const msg = { kind, subject: n.subject, text: n.text, image: MEDIA[n.image] ? n.image : kind === 'nudge' ? 'we-upload-your-au-pairs.jpg' : 'swipe-match-chat.jpg', note: (n.in_app_note || '').slice(0, 240) || null };
       if (!to) {
         // No email: only the in-app note, if they have an account.
         if (!a.user_id || !msg.note) continue;
@@ -526,7 +546,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       }
       const id = addOut(th, msg);
       if (!to) db.prepare('UPDATE outreach_messages SET email = NULL WHERE id = ?').run(id);
-      out.nudged.push(a.name);
+      (kind === 'nudge' ? out.nudged : out.checked_in).push(a.name);
     }
     // People waiting days for an agency to let them in: remind the agency.
     for (const l of pendingLogins()) {
@@ -536,7 +556,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       else out.logins.push(`${l.name} → ${l.agency} (no agency account: approve it in Admin)`);
     }
     set('health', JSON.stringify({ at: iso(), ...out }));
-    event('health', `Checked ${out.rows.length} agencies: ${out.nudged.length} nudged, ${out.settled.length} accounts settled, ${out.works_as.length} "Works as" set.`);
+    event('health', `Checked ${out.rows.length} agencies: ${out.nudged.length} nudged, ${out.checked_in.length} check-ins, ${out.settled.length} accounts settled, ${out.works_as.length} "Works as" set.`);
     return out;
   };
   const fallbackNudge = (a, s) => ({
@@ -548,6 +568,18 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       'Could you send me your list this week?', 'Warm regards,\nBadji'].join('\n\n'),
     in_app_note: `Send Badji a list of your au pairs and we'll invite them for you with your code {code}. It's free and takes 10 minutes.`,
     image: 'we-upload-your-au-pairs.jpg',
+  });
+
+  const fallbackCheckin = (a, s, { welcome, offerCall }) => ({
+    subject: welcome ? `Welcome to PairMundo, ${a.name}: how is it going?` : `${a.name} on PairMundo: a quick check-in`,
+    text: [`Hi ${a.contact_name ? a.contact_name.split(' ')[0] : `${a.name} team`},`,
+      welcome ? `It's been about a week since ${a.name} joined PairMundo, so I wanted to check in. How have the first days been, and is anything unclear?`
+        : `A quick check-in from PairMundo. ${s.aupairs ? `${s.aupairs} au pairs have joined with your code ${a.code} so far${s.placements ? `, and ${s.placements} placements have started` : ''}. Thank you.` : `Your code ${a.code} is ready whenever your au pairs are.`}`,
+      'Is there anything your au pairs or families keep asking about, or something that would make PairMundo more useful for you? Just reply here.',
+      offerCall ? `If it's easier to talk, you can book a 15-minute catch-up with me here: ${calendar()}` : null,
+      'Warm regards,\nBadji'].filter(Boolean).join('\n\n'),
+    in_app_note: 'Badji is checking in: how is PairMundo working for you? Reply to his email or write to him anytime.',
+    image: 'swipe-match-chat.jpg',
   });
 
   // ---------- scouting ----------
@@ -607,7 +639,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     const events = q('SELECT kind, body FROM outreach_events WHERE created_at >= ? ORDER BY id', since.replace('T', ' ').slice(0, 19));
     const count = (k) => sent.find((x) => x.kind === k)?.n || 0;
     const lines = [`Mode: ${mode()}${mode() === 'paused' ? ` (${get('paused_reason')})` : ''}. Today's cap: ${capToday()} new emails.`, '',
-      `Sent: ${count('first')} first emails, ${count('revive')} re-engagements, ${count('follow_up')} follow-ups, ${count('reply')} answers, ${count('nudge')} partner nudges.`,
+      `Sent: ${count('first')} first emails, ${count('revive')} re-engagements, ${count('follow_up')} follow-ups, ${count('reply')} answers, ${count('nudge')} partner nudges, ${count('checkin')} partner check-ins.`,
       `Replies: ${replies.filter((r) => r.category !== 'bounce').length}${replies.length ? `\n${replies.map((r) => `- ${r.email || '?'}: ${r.category || 'new'}${r.summary ? `, ${r.summary}` : ''}`).join('\n')}` : ''}`,
       held.length ? `\nWaiting for you (${held.length}):\n${held.map((h) => `- ${h.email}: ${h.reason || h.summary}`).join('\n')}` : '',
       drafts ? `\n${drafts} email${drafts === 1 ? '' : 's'} waiting for your OK in Admin.` : '',

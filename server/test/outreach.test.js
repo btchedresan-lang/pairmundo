@@ -30,6 +30,7 @@ const brain = {
     onepager: step === 1 ? { headline: `More au pairs for ${lead.name}`, intro: 'Made for you.', points: [{ title: 'Free to list', text: 'No monthly fee.' }], terms: ['€100 per placement'], next_step: 'Reply with questions.' } : { headline: '', intro: '', points: [], terms: [], next_step: '' } }; },
   async handleReply(x) { decisions.push(x); const d = nextDecision; nextDecision = null; return d; },
   async nudge({ agency }) { return { subject: `How is ${agency.name} doing?`, text: 'Hi,\n\nShall we upload your au pairs for you?\n\nWarm regards,\nBadji', in_app_note: 'Send Badji your list and we invite them with {code}.', image: 'we-upload-your-au-pairs.jpg' }; },
+  async checkin({ agency, welcome }) { return { subject: `Checking in, ${agency.name}`, text: `Hi,\n\n${welcome ? 'Welcome.' : 'How is it going?'}\n\nWarm regards,\nBadji`, in_app_note: 'Badji is checking in.', image: 'swipe-match-chat.jpg' }; },
   async scout() { return { leads: [{ name: 'Fresh Agency', website: 'https://fresh.test', email: 'hello@fresh.test', country: 'ES', kind: 'sending', lang: 'es', why: 'Active' }, { name: 'Known One', website: '', email: 'info@known.test', country: 'ES', kind: 'host', lang: 'es', why: '' }] }; },
 };
 const decision = (d) => ({ category: 'other', summary: '', pain_point: '', action: 'none', reply_text: '', image: 'swipe-match-chat.jpg', resume_on: '', new_contact_email: '', escalate_reason: '', stage: '', onepager: { headline: '', intro: '', points: [], terms: [], next_step: '' }, callsheet: '', ...d });
@@ -243,6 +244,18 @@ test('partner care: quiet agencies get one nudge by email and in-app note, at mo
   receive({ from: 'owner@partner.test', subject: 'Re: list', text: 'Can I send an Excel file?' });
   await app.outreach.pollInbox();
   assert.match(decisions.at(-1).stats, /0 au pairs joined with code PARTNERX/);
+  // Regular check-ins: after a nudge, the next email is a check-in, not another push.
+  db.prepare("UPDATE ambassadors SET nudge_emailed_at = datetime('now', '-15 days') WHERE id = ?").run(aid);
+  db.prepare("UPDATE outreach_threads SET status = 'active', last_reply_at = NULL WHERE ambassador_id = ?").run(aid);
+  const again = await app.outreach.health();
+  assert.deepEqual(again.checked_in, ['Partner X']);
+  await sendAll();
+  assert.match(sent.at(-1).subject, /Checking in, Partner X/);
+  // An agency that is on track still hears from us: a welcome check-in a week after joining.
+  const owner2 = user('owner@steady.test', 'agency', 'Steady Owner');
+  db.prepare("INSERT INTO ambassadors (code, name, country, kind, user_id, network_side, created_at) VALUES ('STEADY', 'Steady', 'ZW', 'agency', ?, 'sending', datetime('now', '-8 days'))").run(owner2);
+  const r3 = await app.outreach.health();
+  assert.ok(r3.checked_in.includes('Steady') || r3.nudged.includes('Steady'));
 
   const scouted = await app.outreach.scout();
   assert.deepEqual(scouted.added, ['Fresh Agency']);

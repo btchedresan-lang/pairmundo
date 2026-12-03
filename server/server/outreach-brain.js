@@ -172,6 +172,17 @@ Their numbers: ${stats}
 What needs a push: ${issues.join('; ')}
 Offer the help that fits (the free upload of their list, a quick call, a guide). If "works as" is not set, ask in one line whether they send au pairs abroad, host families, or both. Celebrate any progress first. Pick the picture that helps most.` });
     },
+    async checkin({ agency, stats, issues, calendar, welcome, offerCall, history }) {
+      return ask({ system: sys(calendar), format: NUDGE_SCHEMA, effort: 'medium', user: `Write a regular check-in email to a partner agency already on PairMundo, plus a one-line in-app note (under 200 characters, may contain {code} for their code). This is relationship care, not a sales push.
+Language: ${agency.lang || 'en'}. Agency: ${agency.name}${agency.country ? ` (${agency.country})` : ''}, code ${agency.code}, works as: ${agency.network_side || 'not set'}. Contact: ${agency.contact_name || 'unknown'}.
+Their numbers: ${stats}
+${welcome ? 'This is the first check-in, about a week after they joined: welcome them, ask how the first days went and whether anything was unclear.' : 'Open with their progress in plain numbers and thank them for it.'}
+Then share one useful thing from the facts that fits them (a tip or something they may not use yet), and ask one open question: how it's going, what their au pairs or families ask about, or what would make PairMundo more useful to them. ${issues.length ? `If it helps, mention at most one of these gently: ${issues.join('; ')}.` : ''}
+${offerCall ? 'Offer a 15-minute catch-up call with Badji as an option, with the booking link.' : 'No call offer this time: invite them to just reply.'}
+${history ? `Earlier emails with them, oldest first (don't repeat yourself):
+${history}` : ''}
+Pick the picture that helps most.` });
+    },
     async scout({ region, known, count = 12 }) {
       return ask({ system: `You research au pair agencies and partner organisations for PairMundo's partnerships team. Only return organisations you found on the web during this search, with a business email address published on their own website or an official directory. Never guess an email address.\n\n${FACTS.replace('{calendar}', '')}`,
         format: SCOUT_SCHEMA, effort: 'medium', maxTokens: 16000, tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 12 }],
@@ -195,5 +206,6 @@ export const fallbackBrain = {
       new_contact_email: '', escalate_reason: 'Replies need ANTHROPIC_API_KEY to be answered automatically.', stage: 'replied', pain_point: '', onepager: null, callsheet: '' };
   },
   async nudge() { return null; }, // outreach.js then uses the free upload offer email
+  async checkin() { return null; }, // outreach.js then uses its plain check-in
   async scout() { return { leads: [] }; },
 };
