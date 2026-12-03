@@ -123,7 +123,7 @@ export function seedPrograms(db) {
   }
 }
 
-export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo, outreachMailbox = createGmailMailbox(), outreachBrain = createBrain(), now } = {}) {
+export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo, outreachMailbox = createGmailMailbox(), outreachBrain = createBrain(), outreachResolveMx, now } = {}) {
   const UPLOAD_DIR = process.env.UPLOAD_DIR || 'data/uploads';
   // Demo accounts' addresses don't exist, so nothing is sent to them.
   const sendMail = mailer;
@@ -3379,7 +3379,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
   growthPay = pipelineApi;
   // The outreach agent: prospecting, replies and partner care up to a booked call (outreach.js).
   const outreach = mountOutreach(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, notify, mailbox: outreachMailbox, brain: outreachBrain,
-    ...(now ? { now } : {}), settleWaitingAccounts: () => partners.settleAllSuggested(), agencyStats: (a) => agencyStats(a), pendingLogins: () => partners.pendingLogins() });
+    ...(now ? { now } : {}), ...(outreachResolveMx ? { resolveMx: outreachResolveMx } : {}), settleWaitingAccounts: () => partners.settleAllSuggested(), agencyStats: (a) => agencyStats(a), pendingLogins: () => partners.pendingLogins() });
   app.runOutreach = outreach.tick;
   app.outreach = outreach;
   mountHiring(api, { db, wrap, requireRole, rateLimit, HttpError, str, normEmail, mailer, publicBase, notify, video, addTeamMember });

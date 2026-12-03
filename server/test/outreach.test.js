@@ -31,6 +31,12 @@ const brain = {
   async handleReply(x) { decisions.push(x); const d = nextDecision; nextDecision = null; return d; },
   async nudge({ agency }) { return { subject: `How is ${agency.name} doing?`, text: 'Hi,\n\nShall we upload your au pairs for you?\n\nWarm regards,\nBadji', in_app_note: 'Send Badji your list and we invite them with {code}.', image: 'we-upload-your-au-pairs.jpg' }; },
   async checkin({ agency, welcome }) { return { subject: `Checking in, ${agency.name}`, text: `Hi,\n\n${welcome ? 'Welcome.' : 'How is it going?'}\n\nWarm regards,\nBadji`, in_app_note: 'Badji is checking in.', image: 'swipe-match-chat.jpg' }; },
+  async findContact({ lead, tried }) {
+    if (lead.name !== 'Bounce Agency') return null;
+    return { emails: [{ email: 'old@bounce.test', source_url: 'x', who: '', where: 'own_website' }, { email: 'anna@nomail.test', source_url: 'https://bounce.test/team', who: 'Anna', where: 'own_website' },
+      { email: 'anna@bounce.test', source_url: 'https://bounce.test/team', who: 'Anna, manager', where: 'own_website' }].filter((e) => !tried.includes(e.email)),
+    contact_form: 'https://bounce.test/contact', other_channels: [{ type: 'linkedin', value: 'linkedin.com/company/bounce' }], notes: 'Checked the team page.' };
+  },
   async scout() { return { leads: [{ name: 'Fresh Agency', website: 'https://fresh.test', email: 'hello@fresh.test', country: 'ES', kind: 'sending', lang: 'es', why: 'Active' }, { name: 'Known One', website: '', email: 'info@known.test', country: 'ES', kind: 'host', lang: 'es', why: '' }] }; },
 };
 const decision = (d) => ({ category: 'other', summary: '', pain_point: '', action: 'none', reply_text: '', image: 'swipe-match-chat.jpg', resume_on: '', new_contact_email: '', escalate_reason: '', stage: '', onepager: { headline: '', intro: '', points: [], terms: [], next_step: '' }, callsheet: '', ...d });
@@ -54,7 +60,7 @@ before(async () => {
   }));
   db = openDb(':memory:');
   app = createApp(db, { mailer: async (m) => { outbox.push(m); }, pusher: async (msgs) => msgs.map(() => ({ status: 'ok' })),
-    moderator: async () => ({ verdict: 'allow', category: 'none', note: '' }), outreachMailbox: mailbox, outreachBrain: brain });
+    moderator: async () => ({ verdict: 'allow', category: 'none', note: '' }), outreachMailbox: mailbox, outreachBrain: brain, outreachResolveMx: async (d) => !/nomail\.test$/.test(d) });
   await new Promise((r) => { server = app.listen(0, r); });
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -302,4 +308,52 @@ test('going back to approval in the first week keeps the planned switch to runni
   await call(admin, 'POST', '/admin/outreach/settings', { mode: 'approval' });
   s = (await call(admin, 'GET', '/admin/outreach')).body;
   assert.equal(s.keep_approval, true, 'after the first week it means keep approving');
+});
+
+test('bounces: a temporary one is sent again the next day; a permanent one closes the conversation and Mundi finds another address', async () => {
+  const { bounceKind } = await import('../server/outreach.js');
+  assert.equal(bounceKind('Delivery Status Notification (Delay)', 'will retry'), 'soft');
+  assert.equal(bounceKind('Undeliverable', '550 5.1.1 The email account does not exist'), 'hard');
+  assert.equal(bounceKind('Mail delivery failed', '452 4.2.2 Mailbox full'), 'soft');
+  await call(admin, 'POST', '/admin/outreach/settings', { mode: 'auto' });
+  db.prepare("UPDATE outreach_messages SET status = 'skipped' WHERE status IN ('queued', 'draft')").run();
+  const lid = Number(db.prepare("INSERT INTO partner_leads (name, kind, email, stage, country, website) VALUES ('Bounce Agency', 'sending', 'old@bounce.test', 'target', 'SE', 'https://www.bounce.test')").run().lastInsertRowid);
+  db.prepare("INSERT INTO partner_leads (name, kind, email, stage, country, website) VALUES ('Soft Agency', 'sending', 'full@soft.test', 'target', 'SE', 'soft.test')").run();
+  await app.outreach.plan(); await sendAll();
+  assert.ok(sent.some((m) => m.to === 'old@bounce.test') && sent.some((m) => m.to === 'full@soft.test'));
+  const soft = threadOf('full@soft.test');
+
+  // Temporary: one retry tomorrow, not a follow-up, and the address stays usable.
+  receive({ from: 'mailer-daemon@googlemail.com', fromName: 'Mail Delivery Subsystem', subject: 'Delivery Status Notification (Delay)', text: 'Delivery to full@soft.test has been delayed. 452 4.2.2 mailbox full. Will retry.', failedRecipients: 'full@soft.test' });
+  // Permanent.
+  receive({ from: 'mailer-daemon@googlemail.com', fromName: 'Mail Delivery Subsystem', subject: 'Delivery Status Notification (Failure)', text: "Your message wasn't delivered to old@bounce.test because the address couldn't be found. 550 5.1.1", failedRecipients: 'old@bounce.test' });
+  await app.outreach.pollInbox();
+  const retry = db.prepare("SELECT * FROM outreach_messages WHERE thread_id = ? AND status = 'queued'").get(soft.id);
+  assert.ok(retry && retry.send_after > new Date().toISOString(), 'queued again for tomorrow');
+  assert.equal(threadOf('full@soft.test').status, 'active');
+  assert.equal(threadOf('old@bounce.test').status, 'bounced');
+  assert.ok(db.prepare("SELECT 1 FROM outreach_suppression WHERE value = 'old@bounce.test'").get());
+
+  const researchFor = async (name) => { for (let i = 0; i < 6; i++) { const x = await app.outreach.research(); if (!x || x.lead === name) return x; } return null; };
+  // Research: skips the bounced address and a domain that can't receive mail, picks the manager.
+  const r = await researchFor('Bounce Agency');
+  assert.equal(r.found, 'anna@bounce.test');
+  assert.equal(db.prepare('SELECT email FROM partner_leads WHERE id = ?').get(lid).email, 'anna@bounce.test');
+  assert.ok(db.prepare("SELECT 1 FROM outreach_messages WHERE email = 'anna@bounce.test' AND kind = 'first'").get(), 'a first email to the new address');
+
+  // That one bounces too: nothing published is left, so it tries common addresses on their own domain.
+  await sendAll();
+  receive({ from: 'mailer-daemon@googlemail.com', subject: 'Undeliverable: hello', text: '550 5.1.1 user unknown anna@bounce.test', failedRecipients: 'anna@bounce.test' });
+  await app.outreach.pollInbox();
+  const r2 = await researchFor('Bounce Agency');
+  assert.equal(r2.found, 'info@bounce.test');
+  // Two more bounces and it hands the lead to Badji with the other ways in.
+  await sendAll();
+  receive({ from: 'mailer-daemon@googlemail.com', subject: 'Undeliverable', text: '550 user unknown info@bounce.test', failedRecipients: 'info@bounce.test' });
+  await app.outreach.pollInbox(); await researchFor('Bounce Agency'); await sendAll();
+  receive({ from: 'mailer-daemon@googlemail.com', subject: 'Undeliverable', text: '550 user unknown contact@bounce.test', failedRecipients: 'contact@bounce.test' });
+  await app.outreach.pollInbox();
+  const last = await researchFor('Bounce Agency');
+  assert.equal(last.found, null);
+  assert.match(db.prepare('SELECT next_action FROM partner_leads WHERE id = ?').get(lid).next_action, /Couldn't reach by email after 4 addresses\. Try: contact form https:\/\/bounce\.test\/contact; linkedin/);
 });
