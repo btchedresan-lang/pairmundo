@@ -4,6 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
 import { withMedia } from './mailer.js';
+import { MATERIAL_KINDS, MATERIAL_LANGS, materialSvg, materialCaptions } from './materials.js';
 
 export const LEAD_STAGES = ['target', 'contacted', 'replied', 'meeting', 'agreement', 'signed', 'active', 'declined'];
 // Agencies, and the organisations that pass PairMundo on to their families: employers, relocation firms and schools.
@@ -387,6 +388,63 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
     const svg = await QRCode.toString(codeLink(code.code), { type: 'svg', margin: 2, errorCorrectionLevel: 'M' });
     res.type('image/svg+xml').set('Content-Disposition', `inline; filename="PairMundo-${code.code}.svg"`).send(svg);
   }));
+  // ---------- my code and marketing materials ----------
+  // A team member's own code (families they meet themselves) and the codes of their partners, each with a QR code and
+  // materials they can print or post: a poster or flyer, a square post and a story, in English or Swedish.
+  const myCodes = (user) => {
+    const own = db.prepare('SELECT * FROM ambassadors WHERE user_id = ? AND active = 1 ORDER BY id').all(user.id)
+      .map((a) => ({ code: a.code, name: 'Your own code', partner: null, gift_days: a.gift_days, lead_id: null }));
+    const leads = db.prepare(`SELECT a.code, a.gift_days, l.id lead_id, l.name FROM partner_leads l JOIN ambassadors a ON a.id = l.ambassador_id
+      WHERE ${isAdmin(user) ? '1' : 'l.owner_id = ?'} AND a.active = 1 ORDER BY l.name`).all(...(isAdmin(user) ? [] : [user.id]))
+      .map((r) => ({ code: r.code, name: r.name, partner: r.name, gift_days: r.gift_days, lead_id: r.lead_id }));
+    return [...own, ...leads].map((c) => ({ ...c, link: codeLink(c.code) }));
+  };
+  const codeFor = (user, code) => {
+    const c = myCodes(user).find((x) => x.code === String(code || '').toUpperCase());
+    if (!c) throw new HttpError(404, 'That code is not one of yours.');
+    return c;
+  };
+  api.get('/pipeline/materials', staff, wrap((req) => {
+    const codes = myCodes(req.user);
+    return { codes: codes.map((c) => ({ ...c, captions: Object.fromEntries(Object.keys(MATERIAL_LANGS).map((l) => [l, materialCaptions(l, { code: c.code, link: c.link, giftDays: c.gift_days, partner: c.partner })])) })),
+      kinds: Object.fromEntries(Object.entries(MATERIAL_KINDS).map(([k, v]) => [k, v.label])), langs: MATERIAL_LANGS,
+      has_own: codes.some((c) => !c.lead_id) };
+  }));
+  // Makes the team member's own code once: families who join with it get free pass days and count for them.
+  api.post('/pipeline/my-code', staff, wrap((req, res) => {
+    if (db.prepare('SELECT 1 FROM ambassadors WHERE user_id = ? AND active = 1').get(req.user.id)) throw new HttpError(409, 'You already have your own code.');
+    // A code they choose (3 to 12 letters or digits), or one from their first name.
+    const wanted = String(req.body?.code || '').trim().toUpperCase();
+    let code;
+    if (wanted) {
+      if (!/^[A-Z0-9]{3,12}$/.test(wanted)) throw bad('A code is 3 to 12 letters or digits.');
+      if (db.prepare('SELECT 1 FROM ambassadors WHERE code = ?').get(wanted)) throw new HttpError(409, 'That code is taken. Try another.');
+      code = wanted;
+    } else {
+      const base = String(req.user.name || '').split(/[\s-]+/)[0].normalize('NFD').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8) || 'FAMILY';
+      code = `${base}PM`;
+      for (let i = 2; db.prepare('SELECT 1 FROM ambassadors WHERE code = ?').get(code); i++) code = `${base}PM${i}`;
+    }
+    // No agreement, so the code earns no ambassador rewards: the team member is paid through Partnerships instead.
+    db.prepare("INSERT INTO ambassadors (code, name, country, contact, notes, gift_days, kind, user_id) VALUES (?,?,?,?,?,?, 'ambassador', ?)")
+      .run(code, req.user.name, req.user.country || null, req.user.email, 'Own code of a team member, made in Partnerships', PARTNER_GIFT_DAYS, req.user.id);
+    res.status(201);
+    return { code, link: codeLink(code), gift_days: PARTNER_GIFT_DAYS };
+  }));
+  api.get('/pipeline/materials/:code/qr.svg', staff, wrap(async (req, res) => {
+    const c = codeFor(req.user, req.params.code);
+    const svg = await QRCode.toString(c.link, { type: 'svg', margin: 2, errorCorrectionLevel: 'M' });
+    res.type('image/svg+xml').set('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="PairMundo-QR-${c.code}.svg"`).send(svg);
+  }));
+  api.get('/pipeline/materials/:code/:kind.svg', staff, wrap((req, res) => {
+    const c = codeFor(req.user, req.params.code);
+    const lang = MATERIAL_LANGS[req.query.lang] ? req.query.lang : 'en';
+    const svg = materialSvg(req.params.kind, lang, { code: c.code, link: c.link, giftDays: c.gift_days, partner: c.partner });
+    if (!svg) throw notFound();
+    res.type('image/svg+xml').set('Cache-Control', 'private, max-age=300')
+      .set('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="PairMundo-${req.params.kind}-${c.code}-${lang}.svg"`).send(svg);
+  }));
+
   // Families brought in: by code, with what they earned. A manager sees their own; the admin picks whose.
   api.get('/pipeline/families', staff, wrap((req) => {
     const month = isMonth(req.query.month) ? req.query.month : day().slice(0, 7);

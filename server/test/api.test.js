@@ -3609,6 +3609,38 @@ test('family growth in steps: a fixed amount per onboarded family, then a smalle
     assert.deepEqual(lines().map((l) => l.ref.split(':')[0]), ['onboard', 'pass', 'onboard', 'families']);
     const r = (await call2(admin, 'GET', `/pipeline/families?user=${member.user_id}`)).body;
     assert.equal(r.new_onboarded_families, 2);
+
+    // Her code and materials: she sees only her own codes, with QR code, posters and posts in English and Swedish.
+    db2.prepare("UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?").run(hashPassword('password123'), member.user_id);
+    const liv = (await call2(null, 'POST', '/auth/login', { email: 'liv@step.io', password: 'password123' })).body.token;
+    let m = (await call2(liv, 'GET', '/pipeline/materials')).body;
+    assert.deepEqual(m.codes.map((x) => x.code), ['LIVSTHLM']);
+    assert.equal((await call2(liv, 'POST', '/pipeline/my-code')).status, 409, 'she already has one');
+    const other = (await call2(admin, 'POST', '/pipeline/team', { name: 'Olle Other', email: 'olle@step.io', base: 0 })).body;
+    db2.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword('password123'), other.user_id);
+    const olle = (await call2(null, 'POST', '/auth/login', { email: 'olle@step.io', password: 'password123' })).body.token;
+    assert.equal((await call2(olle, 'POST', '/pipeline/my-code', { code: 'x!' })).status, 400);
+    assert.equal((await call2(olle, 'POST', '/pipeline/my-code', { code: 'livsthlm' })).status, 409, 'taken');
+    const mine = await call2(olle, 'POST', '/pipeline/my-code');
+    assert.equal(mine.status, 201);
+    assert.equal(mine.body.code, 'OLLEPM');
+    assert.equal(mine.body.gift_days, 30);
+    m = (await call2(olle, 'GET', '/pipeline/materials')).body;
+    assert.deepEqual(m.codes.map((x) => x.code), ['OLLEPM']);
+    assert.match(m.codes[0].captions.sv[0][1], /OLLEPM/);
+    for (const kind of ['poster', 'square', 'story']) {
+      const res = await fetch(`${b2}/pipeline/materials/OLLEPM/${kind}.svg?lang=sv`, { headers: { Authorization: `Bearer ${olle}` } });
+      assert.equal(res.status, 200, kind);
+      const svg = await res.text();
+      assert.match(svg, /^<svg/);
+      assert.match(svg, /Hitta er au pair/);
+      assert.match(svg, /OLLEPM/);
+    }
+    assert.equal((await call2(olle, 'GET', '/pipeline/materials/LIVSTHLM/poster.svg')).status, 404, "not someone else's code");
+    assert.equal((await call2(olle, 'GET', '/pipeline/materials/OLLEPM/banner.svg')).status, 404);
+    assert.equal((await fetch(`${b2}/pipeline/materials/OLLEPM/qr.svg`, { headers: { Authorization: `Bearer ${olle}` } })).status, 200);
+    // The own code earns no ambassador rewards: a family who joins with it counts for the team member only.
+    assert.equal(db2.prepare("SELECT agreed_at FROM ambassadors WHERE code = 'OLLEPM'").get().agreed_at, null);
     assert.equal(r.codes.find((x) => x.code === 'LIVSTHLM').families_onboarded, 2);
   } finally { srv.close(); }
 });
