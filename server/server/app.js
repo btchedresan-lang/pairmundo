@@ -490,9 +490,15 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
    *  dates) and their ID is verified. */
   const checkProfileReward = (userId) => {
     const u = getUser(userId);
+    if (u?.role === 'family') return checkFamilyOnboarded(u);
     if (u?.role !== 'aupair' || !u.ref_code || !u.email_verified || !u.id_verified) return;
     if (profileComplete(u)) addReward(u.id, 'profile', AMBASSADOR_REWARDS.profile, 'Au pair profile complete');
   };
+  /** A family counts as onboarded once its email is confirmed, it has a photo and a few words about itself, and its ID
+   *  is verified. That is what a Family Growth Lead is paid a fixed amount for, whether or not the family later pays. */
+  const familyOnboarded = (u) => !!(u?.role === 'family' && u.email_verified && u.id_verified && photosOf(u).length
+    && String(db.prepare('SELECT bio FROM family_profiles WHERE user_id = ?').get(u.id)?.bio || '').trim());
+  const checkFamilyOnboarded = (u) => { if (u.ref_code && familyOnboarded(u)) growthPay?.creditOnboard(u.id); };
   const profileComplete = (u) => {
     const p = db.prepare('SELECT * FROM aupair_profiles WHERE user_id = ?').get(u.id);
     return !!(photosOf(u).length && p?.bio && p.nationality && p.birth_date && json.parse(p.languages).length && p.available_from);

@@ -1219,6 +1219,12 @@ export function openDb(file = process.env.DB_FILE || 'data/aupair.db') {
       ALTER TABLE partner_team ADD COLUMN bonus_families INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE partner_team ADD COLUMN bonus_cents INTEGER NOT NULL DEFAULT 0;`);
   }
+  // Pay in steps: a fixed amount for each family the team member onboards (email confirmed, photo, about us and ID
+  // verified), and whether the monthly bonus counts onboarded or paying families.
+  if (!db.prepare('PRAGMA table_info(partner_team)').all().some((c) => c.name === 'onboard_cents')) {
+    db.exec(`ALTER TABLE partner_team ADD COLUMN onboard_cents INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE partner_team ADD COLUMN bonus_basis TEXT NOT NULL DEFAULT 'paying';`);
+  }
   // ref makes an automatic line count once (pass:<id>, start:<placement id>, families:<YYYY-MM>); member_id is the family.
   if (!db.prepare('PRAGMA table_info(partner_commissions)').all().some((c) => c.name === 'ref')) {
     db.exec(`ALTER TABLE partner_commissions ADD COLUMN ref TEXT;
