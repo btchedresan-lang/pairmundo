@@ -889,7 +889,7 @@ views.agency = async () => {
             <div class="row"><input id="${id}" readonly value="${esc(v || amb.link)}" style="flex:1"><button class="btn sm" data-copylink="${id}">${tr('Copy')}</button></div></div>`).join('')}
           <p class="muted small">${tr('Signing up in the app instead? They type your code {code}.', { code: `<strong>${esc(amb.code)}</strong>` })}</p></div></div></div>
     <div class="card"><h2>${tr('Track invitations and sign-ups')}</h2>
-      <p class="muted small">${tr('Everyone you invited and everyone who joined with your code or links, with how far they got. Follow up with those who are stuck.')}</p>
+      <p class="muted small">${tr('Everyone you invited through PairMundo, and everyone who signed up with your link or code (people you only sent a link to appear once they sign up). Contact anyone who hasn\'t moved forward.')}</p>
       <div id="agencyContacts"><p class="muted">${tr('Loading…')}</p></div></div>
     <div class="card" id="agencyMeetups"><h2>☕ ${tr('Meetups for your au pairs')}</h2><p class="muted">${tr('Loading…')}</p></div>
     ${amb.network ? `<div class="card"><h2>🤝 ${tr('Partner agencies')}</h2><p>${tr('Find agencies to work with, like a sending agency for your families or a host agency for your au pairs. Partners share their spaces, and you can show memberships like IAPA.')}</p>
@@ -1636,14 +1636,22 @@ async function loadAgencyContacts() {
   const box = document.getElementById('agencyContacts'); if (!box) return;
   const { goal, aupairs_live: n, contacts } = await api('/agency/contacts');
   const bar = document.getElementById('goalBar');
-  if (bar) bar.innerHTML = `<div class="spread small"><strong>${trn(n, '{n} au pair live', '{n} au pairs live')} / ${goal}</strong><span class="muted">${n >= goal ? `🎉 ${tr('Goal reached!')}` : tr('Aim: {goal} au pairs families can see', { goal })}</span></div>
+  if (bar) bar.innerHTML = `<div class="spread small"><strong>${trn(n, '{n} au pair live', '{n} au pairs live')} / ${goal}</strong><span class="muted">${n >= goal ? `🎉 ${tr('Goal reached!')}` : tr('Aim: {goal} live au pairs, so families in your space have a real choice', { goal })}</span></div>
     <div style="height:10px;border-radius:6px;background:var(--line,#e3e6f0);overflow:hidden;margin:6px 0 14px"><i style="display:block;height:100%;width:${Math.min(100, Math.round((n / goal) * 100))}%;background:var(--brand,#4f46e5)"></i></div>`;
+  // The steps a contact goes through, in order. Each row shows how far it got and what comes next.
+  const steps = ['invited', 'signed_up', 'confirmed', 'live', 'verified', 'placed'];
   const label = { invited: tr('Invited, not signed up yet'), signed_up: tr('Signed up, email not confirmed'), confirmed: tr('Needs a photo and About me'), live: tr('Profile live'), verified: tr('Profile live, ID verified'), placed: tr('Placed') };
+  const next = { invited: tr('Next: they create their account from your invitation or link.'), signed_up: tr('Next: they confirm their email.'),
+    confirmed: tr('Next: they add a photo and About me, and their profile goes live.'), live: tr('Next: they verify their ID in the app.'),
+    verified: tr('Next: a placement with a family or au pair.'), placed: tr('Done: placed with a family or au pair.') };
   const chip = { invited: '', signed_up: 'warn', confirmed: 'warn', live: 'ok', verified: 'ok', placed: 'ok' };
+  const progress = (st) => { const at = steps.indexOf(st) + 1;
+    return `<div class="steps-mini" aria-hidden="true">${steps.map((_, i) => `<i class="${i < at ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="muted small">${tr('Step {n} of {total}', { n: at, total: steps.length })}. ${next[st]}</div>`; };
   box.innerHTML = contacts.length ? `<div class="table-wrap"><table><tr><th>${tr('Person')}</th><th>${tr('Type')}</th><th>${tr('How')}</th><th>${tr('Date')}</th><th>${tr('Status')}</th></tr>
-    ${contacts.map((c) => `<tr><td>${esc(c.name || '')}${c.name ? '<br>' : ''}<span class="muted small">${esc(c.email)}</span></td><td>${c.role === 'aupair' ? tr('Au pair') : tr('Family')}</td>
-      <td class="small">${c.method === 'email' ? tr('Email invite') : tr('Code or link')}</td><td class="small">${esc(String(c.date).slice(0, 10))}</td>
-      <td><span class="chip ${chip[c.status]}">${label[c.status]}</span></td></tr>`).join('')}</table></div>`
+    ${contacts.map((c) => `<tr><td>${esc(c.name || '')}${c.name ? '<br>' : ''}<span class="muted small">${esc(c.email)}</span></td><td style="white-space:nowrap">${c.role === 'aupair' ? tr('Au pair') : tr('Family')}</td>
+      <td class="small">${c.method === 'email' ? tr('Email invite') : tr('Code or link')}</td><td class="small" style="white-space:nowrap">${esc(String(c.date).slice(0, 10))}</td>
+      <td title="${esc(next[c.status])}"><span class="chip ${chip[c.status]}">${label[c.status]}</span>${progress(c.status)}</td></tr>`).join('')}</table></div>`
     : `<p class="muted">${tr('Nobody yet. Send your first invitation above, or share your links.')}</p>`;
 }
 
@@ -4208,22 +4216,25 @@ async function pipelineFamilies(head, qs) {
   const month = qs.get('month') || new Date().toISOString().slice(0, 7);
   const d = await api(`/pipeline/families?${new URLSearchParams({ month, ...(qs.get('user') ? { user: qs.get('user') } : {}) })}`);
   const r = d.rates;
-  const bonus = r?.bonus_families ? Math.min(100, Math.round((d.new_paying_families / r.bonus_families) * 100)) : null;
+  const onb = r?.bonus_basis === 'onboarded';
+  const bonusCount = onb ? d.new_onboarded_families : d.new_paying_families;
+  const bonus = r?.bonus_families ? Math.min(100, Math.round((bonusCount / r.bonus_families) * 100)) : null;
   const sel = (k, v) => go(`#/pipeline/families?${new URLSearchParams({ month, ...(d.user_id ? { user: d.user_id } : {}), [k]: v })}`);
   render(`${head}<div class="spread"><form class="row"><label>Month</label><input type="month" id="famMonth" value="${esc(month)}" style="width:auto">
       ${admin && d.team?.length ? `<select id="famUser" style="width:auto">${opts(Object.fromEntries(d.team.map((t) => [t.user_id, t.name])), d.user_id)}</select>` : ''}</form></div>
     ${!d.user_id ? '<div class="empty">No one on the team yet.</div>' : `
     <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr));margin-bottom:16px">
+      ${r?.onboard_cents ? `<div class="card" style="margin:0"><div class="muted small">Families onboarded</div><div style="font-size:1.8rem;font-weight:800">${d.new_onboarded_families}</div></div>` : ''}
       <div class="card" style="margin:0"><div class="muted small">New paying families</div><div style="font-size:1.8rem;font-weight:800">${d.new_paying_families}</div></div>
       <div class="card" style="margin:0"><div class="muted small">Placements started</div><div style="font-size:1.8rem;font-weight:800">${d.starts}</div></div>
       <div class="card" style="margin:0"><div class="muted small">Earned on families</div><div style="font-size:1.8rem;font-weight:800">${usd(d.earned_cents)}</div></div></div>
-    ${bonus != null ? `<div class="card"><div class="spread"><strong>Monthly bonus: ${usd(r.bonus_cents)} at ${r.bonus_families} new paying families</strong><span>${d.new_paying_families} of ${r.bonus_families}</span></div>
+    ${bonus != null ? `<div class="card"><div class="spread"><strong>Monthly bonus: ${usd(r.bonus_cents)} at ${r.bonus_families} ${onb ? 'onboarded' : 'new paying'} families</strong><span>${bonusCount} of ${r.bonus_families}</span></div>
       <div style="height:10px;border-radius:5px;background:var(--line, #e5e5e5);margin-top:8px"><div style="height:10px;border-radius:5px;width:${bonus}%;background:var(--brand, #3b5bdb)"></div></div></div>` : ''}
-    <div class="card table-wrap"><h3>By code</h3><table><tr><th>Partner</th><th>Code</th><th>Joined</th><th>Paying</th><th>Started</th><th>Earned (${esc(month)})</th><th>Earned in all</th></tr>
+    <div class="card table-wrap"><h3>By code</h3><table><tr><th>Partner</th><th>Code</th><th>Joined</th><th>Onboarded</th><th>Paying</th><th>Started</th><th>Earned (${esc(month)})</th><th>Earned in all</th></tr>
       ${d.codes.map((c) => `<tr><td>${c.lead_id ? `<a href="#/pipeline/lead/${c.lead_id}">${esc(c.name)}</a>` : esc(c.name)}${c.stage ? ` ${stageChip(c.stage)}` : ''}</td><td><code>${esc(c.code)}</code></td>
-        <td>${c.families_joined}</td><td>${c.families_paying}</td><td>${c.starts}</td><td>${usd(c.earned_month_cents)}</td><td>${usd(c.earned_cents)}</td></tr>`).join('')
-        || '<tr><td colspan="7" class="muted">No codes yet. Open a partner and press "Make their code".</td></tr>'}</table>
-      <p class="muted small">${r?.pass_pct ? `You earn ${r.pass_pct}% of every Family Pass a family who joined with one of these codes buys, in their first ${r.share_months} months${r.start_cents ? `, and ${usd(r.start_cents)} when their au pair starts` : ''}. ` : ''}Pay lines appear under ${admin ? 'Pay & team' : 'Your pay'} and are paid once Badji approves them.</p></div>`}`);
+        <td>${c.families_joined}</td><td>${c.families_onboarded}</td><td>${c.families_paying}</td><td>${c.starts}</td><td>${usd(c.earned_month_cents)}</td><td>${usd(c.earned_cents)}</td></tr>`).join('')
+        || '<tr><td colspan="8" class="muted">No codes yet. Open a partner and press "Make their code".</td></tr>'}</table>
+      <p class="muted small">${r?.onboard_cents ? `You earn ${usd(r.onboard_cents)} for each family who joins with one of these codes and is onboarded: email confirmed, a photo, a few words about them and ID verified. ` : ''}${r?.pass_pct ? `${r.onboard_cents ? 'On top of that, you' : 'You'} earn ${r.pass_pct}% of every Family Pass a family who joined with one of these codes buys, in their first ${r.share_months} months${r.start_cents ? `, and ${usd(r.start_cents)} when their au pair starts` : ''}. ` : ''}Pay lines appear under ${admin ? 'Pay & team' : 'Your pay'} and are paid once Badji approves them.</p></div>`}`);
   document.getElementById('famMonth').onchange = (e) => sel('month', e.target.value);
   const u = document.getElementById('famUser');
   if (u) u.onchange = (e) => sel('user', e.target.value);
@@ -4237,8 +4248,8 @@ async function pipelinePay(head, qs) {
   const stmt = (s) => `<div class="card table-wrap"><div class="spread"><h3>${esc(s.name)} · ${esc(month)}</h3>
       ${admin ? `<button class="btn sm" data-paid="${s.user_id}" ${s.unpaid_cents ? '' : 'disabled'}>Mark ${usd(s.unpaid_cents)} as paid</button>` : ''}</div>
     ${s.rates ? `<p class="muted small">Rates: ${[`${usd(s.rates.base_cents)} base a month`, s.rates.signed_cents && `${usd(s.rates.signed_cents)} per signed partner`, s.rates.activated_cents && `${usd(s.rates.activated_cents)} per activated partner`,
-      s.rates.revshare_pct && `${s.rates.revshare_pct}% revenue share in a partner's first year`, s.rates.pass_pct && `${s.rates.pass_pct}% of every Family Pass your families buy in their first ${s.rates.share_months} months`,
-      s.rates.start_cents && `${usd(s.rates.start_cents)} per placement started`, s.rates.bonus_cents && s.rates.bonus_families && `${usd(s.rates.bonus_cents)} bonus in a month with ${s.rates.bonus_families}+ new paying families`].filter(Boolean).join(', ')}.${s.rates.activated_cents ? ` Quarterly bonus progress: ${s.quarter_activated} activated this quarter.` : ''}</p>` : ''}
+      s.rates.revshare_pct && `${s.rates.revshare_pct}% revenue share in a partner's first year`, s.rates.onboard_cents && `${usd(s.rates.onboard_cents)} per family onboarded`, s.rates.pass_pct && `${s.rates.pass_pct}% of every Family Pass your families buy in their first ${s.rates.share_months} months`,
+      s.rates.start_cents && `${usd(s.rates.start_cents)} per placement started`, s.rates.bonus_cents && s.rates.bonus_families && `${usd(s.rates.bonus_cents)} bonus in a month with ${s.rates.bonus_families}+ ${s.rates.bonus_basis === 'onboarded' ? 'onboarded' : 'new paying'} families`].filter(Boolean).join(', ')}.${s.rates.activated_cents ? ` Quarterly bonus progress: ${s.quarter_activated} activated this quarter.` : ''}</p>` : ''}
     <table><tr><td>Base</td><td></td><td>${usd(s.base_cents)}</td><td class="small">${s.base_paid ? 'Paid' : ''}</td></tr>
     ${s.lines.map((c) => `<tr><td>${kindLabel[c.kind]}</td><td class="small">${esc(c.note || c.lead_name || '')}</td><td>${usd(c.amount_cents)}</td><td class="small">${c.paid_at ? 'Paid' : c.approved_at ? 'Approved' : 'To approve'}
       ${admin && !c.paid_at && ['revenue', 'bonus', 'adjustment'].includes(c.kind) ? ` <a href="#" data-del-line="${c.id}">remove</a>` : ''}</td></tr>`).join('')}
@@ -4254,19 +4265,20 @@ async function pipelinePay(head, qs) {
         <div class="field"><label>What</label><select name="kind">${opts({ revenue: 'Revenue share', bonus: 'Quarterly bonus', adjustment: 'Correction (can be negative)' }, 'revenue')}</select></div></div>
       <div class="form-grid"><div class="field"><label>Amount (US$)</label><input name="amount" inputmode="decimal" required></div>
         <div class="field"><label>Note</label><input name="note" placeholder="7% of €100 placement fee, Agency X"></div></div><button class="btn sm">Add</button></form>
-    <div class="card table-wrap"><h3>Team</h3><table><tr><th>Name</th><th>Base / month</th><th>Per signed</th><th>Per activated</th><th>Revenue share %</th><th>Family Pass %</th><th>Per start</th><th>Bonus: families / US$</th><th>Active</th><th></th></tr>
+    <div class="card table-wrap"><h3>Team</h3><table><tr><th>Name</th><th>Base / month</th><th>Per signed</th><th>Per activated</th><th>Revenue share %</th><th>Per family onboarded</th><th>Family Pass %</th><th>Per start</th><th>Bonus: families / US$</th><th>Active</th><th></th></tr>
       ${d.team.map((t) => `<tr data-team="${t.user_id}"><td>${esc(t.name)}<div class="muted small">${esc(t.email)}</div></td>
         <td><input name="base" value="${toCents(t.base_cents)}" size="6"></td><td><input name="signed" value="${toCents(t.signed_cents)}" size="5"></td><td><input name="activated" value="${toCents(t.activated_cents)}" size="5"></td>
-        <td><input name="revshare_pct" value="${t.revshare_pct}" size="4"></td><td><input name="pass_pct" value="${t.pass_pct ?? 0}" size="4"></td><td><input name="start" value="${toCents(t.start_cents ?? 0)}" size="4"></td>
-        <td><input name="bonus_families" value="${t.bonus_families ?? 0}" size="3"> / <input name="bonus" value="${toCents(t.bonus_cents ?? 0)}" size="4"></td><td><input type="checkbox" name="active" ${t.active ? 'checked' : ''}></td><td><button class="btn ghost sm" data-save-team="${t.user_id}">Save</button></td></tr>`).join('')
-      || '<tr><td colspan="10" class="muted">Nobody yet.</td></tr>'}</table><p class="muted small">New rates apply to what is earned from now on. Unticking Active signs them out and stops their login.</p></div>
+        <td><input name="revshare_pct" value="${t.revshare_pct}" size="4"></td><td><input name="onboard" value="${toCents(t.onboard_cents ?? 0)}" size="4"></td><td><input name="pass_pct" value="${t.pass_pct ?? 0}" size="4"></td><td><input name="start" value="${toCents(t.start_cents ?? 0)}" size="4"></td>
+        <td><input name="bonus_families" value="${t.bonus_families ?? 0}" size="3"> <select name="bonus_basis" style="width:auto">${opts({ paying: 'paying', onboarded: 'onboarded' }, t.bonus_basis || 'paying')}</select> / <input name="bonus" value="${toCents(t.bonus_cents ?? 0)}" size="4"></td><td><input type="checkbox" name="active" ${t.active ? 'checked' : ''}></td><td><button class="btn ghost sm" data-save-team="${t.user_id}">Save</button></td></tr>`).join('')
+      || '<tr><td colspan="11" class="muted">Nobody yet.</td></tr>'}</table><p class="muted small">New rates apply to what is earned from now on. Unticking Active signs them out and stops their login.</p></div>
     <form class="card" id="teamNew"><h3>Add a partner manager</h3><p class="muted small">They get an account that sees only Partnerships and their pay, and an email explaining how to set their password.</p>
       <div class="form-grid"><div class="field"><label>Name</label><input name="name" required></div><div class="field"><label>Work email</label><input name="email" type="email" required></div></div>
       <div class="form-grid"><div class="field"><label>Base a month (US$)</label><input name="base" value="400"></div><div class="field"><label>Per signed partner (US$)</label><input name="signed" value="40"></div></div>
       <div class="form-grid"><div class="field"><label>Per activated partner (US$)</label><input name="activated" value="80"></div><div class="field"><label>Revenue share (%)</label><input name="revshare_pct" value="7"></div></div>
-      <p class="muted small">For a Family Growth Lead, set the partner amounts to 0 and pay on families instead (25%, US$20, 40 families and US$250 to start).</p>
-      <div class="form-grid"><div class="field"><label>Share of each Family Pass their families buy (%)</label><input name="pass_pct" value="0"></div><div class="field"><label>Per placement started (US$)</label><input name="start" value="0"></div></div>
-      <div class="form-grid"><div class="field"><label>Monthly bonus from this many new paying families</label><input name="bonus_families" value="0"></div><div class="field"><label>Monthly bonus (US$)</label><input name="bonus" value="0"></div></div>
+      <p class="muted small">For a Family Growth Lead, set the partner amounts to 0 and pay on families instead, in steps: a fixed amount per family onboarded, a share of each Family Pass, and an amount per placement started.</p>
+      <div class="form-grid"><div class="field"><label>Per family onboarded (US$)</label><input name="onboard" value="0"></div><div class="field"><label>Share of each Family Pass their families buy (%)</label><input name="pass_pct" value="0"></div></div>
+      <div class="form-grid"><div class="field"><label>Per placement started (US$)</label><input name="start" value="0"></div><div class="field"><label>Monthly bonus counts</label><select name="bonus_basis">${opts({ onboarded: 'Onboarded families', paying: 'New paying families' }, 'onboarded')}</select></div></div>
+      <div class="form-grid"><div class="field"><label>Monthly bonus from this many families</label><input name="bonus_families" value="0"></div><div class="field"><label>Monthly bonus (US$)</label><input name="bonus" value="0"></div></div>
       <button class="btn sm">Add and send the invite</button></form>` : ''}`);
   document.querySelector('#payMonth input').onchange = (e) => go(`#/pipeline/pay?month=${e.target.value}`);
   const run = async (fn, msg) => { try { await fn(); toast(msg); route(); } catch (err) { toast(err.message); } };
@@ -4278,7 +4290,7 @@ async function pipelinePay(head, qs) {
   document.querySelectorAll('[data-save-team]').forEach((b) => { b.onclick = () => {
     const tr_ = b.closest('tr'); const v = (n) => tr_.querySelector(`[name=${n}]`);
     run(() => api(`/pipeline/team/${b.dataset.saveTeam}`, { method: 'PUT', body: { base: v('base').value, signed: v('signed').value, activated: v('activated').value, revshare_pct: v('revshare_pct').value,
-      pass_pct: v('pass_pct').value, start: v('start').value, bonus_families: v('bonus_families').value, bonus: v('bonus').value, active: v('active').checked } }), 'Saved');
+      onboard: v('onboard').value, pass_pct: v('pass_pct').value, start: v('start').value, bonus_families: v('bonus_families').value, bonus_basis: v('bonus_basis').value, bonus: v('bonus').value, active: v('active').checked } }), 'Saved');
   }; });
   const line = document.getElementById('lineNew');
   if (line) line.onsubmit = (e) => { e.preventDefault(); run(() => api('/pipeline/pay/lines', { method: 'POST', body: formData(e.target) }), 'Added'); };

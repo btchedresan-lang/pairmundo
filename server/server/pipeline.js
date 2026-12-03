@@ -147,12 +147,28 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
     const who = g.family.name ? g.family.name.split(/\s+/)[0] : 'A family';
     const amount = Math.round((eurCents * g.t.pass_pct / 100) * eurToUsd());
     if (!addLine(g.t.user_id, g.lead?.id ?? null, 'revenue', amount, `${g.t.pass_pct}% of a Family Pass (${label}): ${who}${g.lead ? `, via ${g.lead.name}` : ''}`, `pass:${passId}`, userId)) return;
-    // The monthly bonus: once this month's new paying families reach the target.
-    if (!(g.t.bonus_families > 0 && g.t.bonus_cents > 0)) return;
-    const month = day().slice(0, 7);
-    const n = newPayingFamilies(g.t.user_id, month);
-    if (n >= g.t.bonus_families) addLine(g.t.user_id, null, 'bonus', g.t.bonus_cents, `Monthly bonus: ${n} new paying families in ${month}`, `families:${month}`, null);
+    if (g.t.bonus_basis !== 'onboarded') checkBonus(g.t);
   };
+  /** The monthly bonus: once this month's new paying (or onboarded) families reach the target. */
+  const checkBonus = (t) => {
+    if (!(t.bonus_families > 0 && t.bonus_cents > 0)) return;
+    const month = day().slice(0, 7);
+    const onboarded = t.bonus_basis === 'onboarded';
+    const n = onboarded ? newOnboardedFamilies(t.user_id, month) : newPayingFamilies(t.user_id, month);
+    if (n >= t.bonus_families) addLine(t.user_id, null, 'bonus', t.bonus_cents, `Monthly bonus: ${n} new ${onboarded ? 'onboarded' : 'paying'} families in ${month}`, `families:${month}`, null);
+  };
+  /** A family who joined with the team member's codes is onboarded (email confirmed, photo, about us, ID verified):
+   *  the fixed amount, once per family, whether or not they go on to buy a pass. */
+  const creditOnboard = (userId) => {
+    const g = growthOwner(userId);
+    if (!g || !(g.t.onboard_cents > 0)) return;
+    const who = g.family.name ? g.family.name.split(/\s+/)[0] : 'A family';
+    if (!addLine(g.t.user_id, g.lead?.id ?? null, 'bonus', g.t.onboard_cents, `Family onboarded: ${who}${g.lead ? `, via ${g.lead.name}` : ''}`, `onboard:${userId}`, userId)) return;
+    if (g.t.bonus_basis === 'onboarded') checkBonus(g.t);
+  };
+  /** Families onboarded (their fixed amount was earned) in this month. */
+  const newOnboardedFamilies = (userId, month) => db.prepare(`SELECT COUNT(*) n FROM partner_commissions
+    WHERE user_id = ? AND ref LIKE 'onboard:%' AND strftime('%Y-%m', created_at) = ?`).get(userId, month).n;
   /** Families whose first credited pass was in this month. */
   const newPayingFamilies = (userId, month) => db.prepare(`SELECT COUNT(*) n FROM (SELECT member_id, MIN(created_at) first FROM partner_commissions
     WHERE user_id = ? AND ref LIKE 'pass:%' AND member_id IS NOT NULL GROUP BY member_id) WHERE strftime('%Y-%m', first) = ?`).get(userId, month).n;
@@ -177,13 +193,14 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
       return { code: c.code, name: label, lead_id: c.lead_id ?? null, stage: c.stage ?? null, gift_days: c.gift_days, link: codeLink(c.code),
         families_joined: f.joined, families_paying: f.paying,
         starts: db.prepare(`SELECT COUNT(*) n FROM placements p JOIN users u ON u.id = p.family_id WHERE u.ref_code = ? AND p.status IN ('active', 'completed')`).get(c.code).n,
-        earned_cents: lineSum(`(ref LIKE 'pass:%' OR ref LIKE 'start:%') AND ${leadWhere}`, ...leadArg),
-        earned_month_cents: lineSum(`(ref LIKE 'pass:%' OR ref LIKE 'start:%') AND ${leadWhere} AND strftime('%Y-%m', created_at) = ?`, ...leadArg, month) };
+        families_onboarded: db.prepare(`SELECT COUNT(*) n FROM partner_commissions c JOIN users u ON u.id = c.member_id WHERE c.user_id = ? AND c.ref LIKE 'onboard:%' AND u.ref_code = ?`).get(userId, c.code).n,
+        earned_cents: lineSum(`(ref LIKE 'pass:%' OR ref LIKE 'start:%' OR ref LIKE 'onboard:%') AND ${leadWhere}`, ...leadArg),
+        earned_month_cents: lineSum(`(ref LIKE 'pass:%' OR ref LIKE 'start:%' OR ref LIKE 'onboard:%') AND ${leadWhere} AND strftime('%Y-%m', created_at) = ?`, ...leadArg, month) };
     };
-    return { month, rates: t ? { pass_pct: t.pass_pct, share_months: t.share_months, start_cents: t.start_cents, bonus_families: t.bonus_families, bonus_cents: t.bonus_cents } : null,
-      new_paying_families: newPayingFamilies(userId, month),
+    return { month, rates: t ? { onboard_cents: t.onboard_cents, pass_pct: t.pass_pct, share_months: t.share_months, start_cents: t.start_cents, bonus_families: t.bonus_families, bonus_cents: t.bonus_cents, bonus_basis: t.bonus_basis } : null,
+      new_paying_families: newPayingFamilies(userId, month), new_onboarded_families: newOnboardedFamilies(userId, month),
       starts: db.prepare("SELECT COUNT(*) n FROM partner_commissions WHERE user_id = ? AND ref LIKE 'start:%' AND strftime('%Y-%m', created_at) = ?").get(userId, month).n,
-      earned_cents: lineSum("(ref LIKE 'pass:%' OR ref LIKE 'start:%' OR ref LIKE 'families:%') AND strftime('%Y-%m', created_at) = ?", month),
+      earned_cents: lineSum("(ref LIKE 'pass:%' OR ref LIKE 'start:%' OR ref LIKE 'onboard:%' OR ref LIKE 'families:%') AND strftime('%Y-%m', created_at) = ?", month),
       codes: [...own.map((c) => row(c, 'Your own code')), ...partnerCodes.map((c) => row(c, c.lead_name))] };
   };
 
@@ -624,13 +641,17 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
     const passPct = num('pass_pct', t.pass_pct ?? 0, 'Family Pass share', 100);
     const shareMonths = Math.round(num('share_months', t.share_months ?? 12, 'Months of pass share', 60));
     const bonusFamilies = Math.round(num('bonus_families', t.bonus_families ?? 0, 'Families for the monthly bonus', 100000));
-    let startCents; let bonusCents;
+    let startCents; let bonusCents; let onboardCents;
     try {
+      onboardCents = 'onboard' in b && b.onboard !== '' ? money(b.onboard, 'Per family onboarded') : t.onboard_cents ?? 0;
       startCents = 'start' in b && b.start !== '' ? money(b.start, 'Per placement started') : t.start_cents ?? 0;
       bonusCents = 'bonus' in b && b.bonus !== '' ? money(b.bonus, 'Monthly bonus') : t.bonus_cents ?? 0;
     } catch (e) { throw bad(e.message); }
-    if (startCents < 0 || bonusCents < 0) throw bad("Amounts can't be negative.");
-    return { ...out, revshare_pct: pct, pass_pct: passPct, share_months: shareMonths, start_cents: startCents, bonus_families: bonusFamilies, bonus_cents: bonusCents };
+    if (startCents < 0 || bonusCents < 0 || onboardCents < 0) throw bad("Amounts can't be negative.");
+    const basis = 'bonus_basis' in b && b.bonus_basis !== '' ? b.bonus_basis : t.bonus_basis ?? 'paying';
+    if (!['paying', 'onboarded'].includes(basis)) throw bad('The bonus counts paying or onboarded families.');
+    return { ...out, revshare_pct: pct, pass_pct: passPct, share_months: shareMonths, start_cents: startCents, bonus_families: bonusFamilies, bonus_cents: bonusCents,
+      onboard_cents: onboardCents, bonus_basis: basis };
   };
 
   /** Adds a partner manager: an account that sees only the pipeline, and an email inviting them to set a password. */
@@ -647,12 +668,12 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
         .run(email, hashPassword(randomBytes(24).toString('hex')), name, countryCode(b.country)).lastInsertRowid;
       user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
     }
-    db.prepare(`INSERT INTO partner_team (user_id, base_cents, signed_cents, activated_cents, revshare_pct, pass_pct, share_months, start_cents, bonus_families, bonus_cents)
-      VALUES (?,?,?,?,?,?,?,?,?,?)
+    db.prepare(`INSERT INTO partner_team (user_id, base_cents, signed_cents, activated_cents, revshare_pct, pass_pct, share_months, start_cents, bonus_families, bonus_cents, onboard_cents, bonus_basis)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(user_id) DO UPDATE SET base_cents = excluded.base_cents, signed_cents = excluded.signed_cents, activated_cents = excluded.activated_cents,
       revshare_pct = excluded.revshare_pct, pass_pct = excluded.pass_pct, share_months = excluded.share_months, start_cents = excluded.start_cents,
-      bonus_families = excluded.bonus_families, bonus_cents = excluded.bonus_cents, active = 1`)
-      .run(user.id, r.base_cents, r.signed_cents, r.activated_cents, r.revshare_pct, r.pass_pct, r.share_months, r.start_cents, r.bonus_families, r.bonus_cents);
+      bonus_families = excluded.bonus_families, bonus_cents = excluded.bonus_cents, onboard_cents = excluded.onboard_cents, bonus_basis = excluded.bonus_basis, active = 1`)
+      .run(user.id, r.base_cents, r.signed_cents, r.activated_cents, r.revshare_pct, r.pass_pct, r.share_months, r.start_cents, r.bonus_families, r.bonus_cents, r.onboard_cents, r.bonus_basis);
     db.prepare('UPDATE users SET suspended = 0 WHERE id = ?').run(user.id);
     Promise.resolve(mailer({ to: email, ...withMedia(teamInviteEmail({ name, email, link: `${publicBase()}/#/forgot` }),
       // What they'll be walking agencies through.
@@ -672,12 +693,12 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
     if (!t) throw notFound();
     const r = rates(req.body || {}, t);
     const active = 'active' in (req.body || {}) ? (req.body.active && req.body.active !== 'false' ? 1 : 0) : t.active;
-    db.prepare('UPDATE partner_team SET base_cents = ?, signed_cents = ?, activated_cents = ?, revshare_pct = ?, pass_pct = ?, share_months = ?, start_cents = ?, bonus_families = ?, bonus_cents = ?, active = ? WHERE user_id = ?')
-      .run(r.base_cents, r.signed_cents, r.activated_cents, r.revshare_pct, r.pass_pct, r.share_months, r.start_cents, r.bonus_families, r.bonus_cents, active, t.user_id);
+    db.prepare('UPDATE partner_team SET base_cents = ?, signed_cents = ?, activated_cents = ?, revshare_pct = ?, pass_pct = ?, share_months = ?, start_cents = ?, bonus_families = ?, bonus_cents = ?, onboard_cents = ?, bonus_basis = ?, active = ? WHERE user_id = ?')
+      .run(r.base_cents, r.signed_cents, r.activated_cents, r.revshare_pct, r.pass_pct, r.share_months, r.start_cents, r.bonus_families, r.bonus_cents, r.onboard_cents, r.bonus_basis, active, t.user_id);
     db.prepare('UPDATE users SET suspended = ? WHERE id = ?').run(active ? 0 : 1, t.user_id);
     if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(t.user_id);
     return teamRow(t.user_id);
   }));
 
-  return { syncActivations, suggest, addTeamMember, creditPass, creditStart };
+  return { syncActivations, suggest, addTeamMember, creditPass, creditStart, creditOnboard };
 }

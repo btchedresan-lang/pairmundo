@@ -3554,3 +3554,61 @@ test('family growth: a partner code from Partnerships, a share of each Family Pa
     assert.equal(pay.to_approve.length, 4);
   } finally { srv.close(); }
 });
+
+test('family growth in steps: a fixed amount per onboarded family, then a smaller share of the passes, and a bonus on onboarded families', async () => {
+  const sessions = new Map();
+  const checkout = {
+    async start(user, o) { const id = `cs_${sessions.size + 1}`; sessions.set(id, { paid: true, userId: user.id, o }); return { id, url: `https://checkout.stripe.test/${id}` }; },
+    async result(id) { const s = sessions.get(id); return { paid: s.paid, userId: s.userId, plan: s.o.plan }; },
+  };
+  const { hashPassword } = await import('../server/auth.js');
+  const db2 = openDb(':memory:');
+  db2.prepare("INSERT INTO users (email, password_hash, role, name, email_verified) VALUES ('admin@step.io', ?, 'admin', 'Admin', 1)").run(hashPassword('password123'));
+  const app2 = createApp(db2, { mailer: async (m) => { outbox.push(m); }, pusher: async (m) => m.map(() => ({ status: 'ok' })), checkout });
+  const srv = await new Promise((r) => { const s = app2.listen(0, () => r(s)); });
+  const b2 = `http://127.0.0.1:${srv.address().port}/api`;
+  const call2 = async (token, method, path, body) => {
+    const res = await fetch(b2 + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const text = await res.text();
+    let json; try { json = JSON.parse(text); } catch { json = text; }
+    return { status: res.status, body: json };
+  };
+  try {
+    const admin = (await call2(null, 'POST', '/auth/login', { email: 'admin@step.io', password: 'password123' })).body.token;
+    const member = (await call2(admin, 'POST', '/pipeline/team', { name: 'Liv Lead', email: 'liv@step.io', base: 450, signed: 0, activated: 0, revshare_pct: 0,
+      onboard: 8, pass_pct: 10, share_months: 12, start: 20, bonus_basis: 'onboarded', bonus_families: 2, bonus: 250 })).body;
+    assert.deepEqual([member.onboard_cents, member.pass_pct, member.bonus_basis], [800, 10, 'onboarded']);
+    assert.equal((await call2(admin, 'PUT', `/pipeline/team/${member.user_id}`, { bonus_basis: 'both' })).status, 400);
+    const code = db2.prepare("INSERT INTO ambassadors (code, name, user_id) VALUES ('LIVSTHLM', 'Liv', ?)").run(member.user_id);
+    assert.ok(code.changes);
+
+    const reg = async (email) => (await call2(null, 'POST', '/auth/register', { email, password: 'password123', role: 'family', name: `${email.split('@')[0]} Test`, country: 'SE', ref_code: 'LIVSTHLM' })).body;
+    const lines = () => db2.prepare('SELECT amount_cents, ref FROM partner_commissions WHERE user_id = ? ORDER BY id').all(member.user_id);
+    // Onboarded = email confirmed, a photo, a few words about them and ID verified. Each step alone earns nothing.
+    const onboard = async (f) => {
+      db2.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(f.user.id);
+      await call2(f.token, 'PUT', '/me', { profile: { bio: 'We are a family of four in Stockholm.' } });
+      db2.prepare("UPDATE users SET photos = '[\"/uploads/x.jpg\"]' WHERE id = ?").run(f.user.id);
+      assert.equal(lines().filter((l) => l.ref === `onboard:${f.user.id}`).length, 0, 'not yet: no ID check');
+      await call2(admin, 'POST', `/admin/users/${f.user.id}`, { id_verified: true });
+    };
+    const f1 = await reg('ada@fam.se');
+    await onboard(f1);
+    assert.deepEqual(lines().map((l) => [l.ref, l.amount_cents]), [[`onboard:${f1.user.id}`, 800]]);
+    await call2(admin, 'POST', `/admin/users/${f1.user.id}`, { id_verified: true });
+    assert.equal(lines().length, 1, 'once per family');
+
+    // She paid: the smaller share of the pass on top.
+    const c = await call2(f1.token, 'POST', '/family-pass/checkout');
+    await call2(f1.token, 'POST', `/family-pass/checkout/${c.body.url.split('/').pop()}`);
+    assert.equal(lines().at(-1).amount_cents, Math.round(7900 * 0.10 * 1.08));
+
+    // The second onboarded family this month reaches the bonus, which counts onboarded families, not paying ones.
+    const f2 = await reg('bea@fam.se');
+    await onboard(f2);
+    assert.deepEqual(lines().map((l) => l.ref.split(':')[0]), ['onboard', 'pass', 'onboard', 'families']);
+    const r = (await call2(admin, 'GET', `/pipeline/families?user=${member.user_id}`)).body;
+    assert.equal(r.new_onboarded_families, 2);
+    assert.equal(r.codes.find((x) => x.code === 'LIVSTHLM').families_onboarded, 2);
+  } finally { srv.close(); }
+});
