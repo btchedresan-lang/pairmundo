@@ -271,7 +271,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
         db.prepare("UPDATE outreach_messages SET status = 'failed', error = ? WHERE id = ?").run(String(e.message).slice(0, 500), m.id);
         event('error', `Sending to ${m.email} failed: ${e.message}`);
         // A refused login or a mail server outage would fail every email: stop and tell Badji.
-        if (/auth|login|credentials|535|534/i.test(e.message)) pause(`The mailbox refused the login (${e.message.slice(0, 120)}). Check OUTREACH_APP_PASSWORD.`);
+        if (LOGIN_ERROR.test(e.message)) pause(`The mailbox refused the login (${e.message.slice(0, 120)}). Check OUTREACH_APP_PASSWORD.`);
         break;
       }
     }
@@ -286,6 +286,16 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     set('mode_before_pause', mode()); set('mode', 'paused'); set('paused_reason', why);
     event('paused', why);
     tellBadji('Paused', `${AGENT_NAME} paused itself.\n\n${why}\n\nWhen it's fixed, press Resume in Admin.`);
+  };
+  // Back to how it ran before the pause (without counting as "keep approving"), and retry emails a refused login stopped.
+  const LOGIN_ERROR = /auth|login|credentials|535|534/i;
+  const resume = (by) => {
+    if (mode() !== 'paused') return false;
+    set('mode', get('mode_before_pause') || 'approval'); set('paused_reason', null);
+    const retried = db.prepare("SELECT id, error FROM outreach_messages WHERE status = 'failed'").all().filter((m) => LOGIN_ERROR.test(m.error || ''));
+    for (const m of retried) db.prepare("UPDATE outreach_messages SET status = 'queued', error = NULL WHERE id = ?").run(m.id);
+    event('mode', `Resumed by ${by}${retried.length ? `; ${retried.length} email${retried.length === 1 ? '' : 's'} the login stopped will go out again` : ''}.`);
+    return true;
   };
   // Too many bounces means a bad list or a mailbox in trouble: stop before it hurts the domain.
   const checkBounces = () => {
@@ -732,7 +742,7 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
   const status = () => {
     const counts = Object.fromEntries(db.prepare('SELECT status, COUNT(*) n FROM outreach_threads GROUP BY status').all().map((r) => [r.status, r.n]));
     return {
-      name: AGENT_NAME, mailbox: mailbox?.address || null, ai: !!brain.ai, mode: mode(), paused_reason: get('paused_reason'), started_on: get('started_on'), auto_on: get('auto_on'),
+      name: AGENT_NAME, mailbox: mailbox?.address || null, ai: !!brain.ai, mode: mode(), paused_reason: get('paused_reason'), mode_before_pause: get('mode_before_pause'), started_on: get('started_on'), auto_on: get('auto_on'),
       keep_approval: get('keep_approval') === '1', cap_today: capToday(), sent_today: sentToday(), daily_cap: Number(get('daily_cap')) || FULL_CAP, max_cap: MAX_CAP,
       calendar_url: calendar(), notify_email: notifyTo(), threads: counts,
       leads_ready: db.prepare("SELECT COUNT(*) n FROM partner_leads WHERE stage = 'target' AND email IS NOT NULL AND email <> ''").get().n,
@@ -747,7 +757,8 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
   api.get('/admin/outreach', admin, wrap(() => status()));
   api.post('/admin/outreach/settings', admin, wrap((req) => {
     const b = req.body || {};
-    if ('mode' in b) {
+    if (b.mode === 'resume') resume(req.user.name || 'the admin');
+    else if ('mode' in b) {
       if (!['approval', 'auto', 'paused'].includes(b.mode)) throw bad('Mode is approval, auto or paused.');
       set('mode', b.mode);
       if (b.mode !== 'paused') set('paused_reason', null);
@@ -772,10 +783,12 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
   api.post('/admin/outreach/test', admin, wrap(async () => {
     if (!mailbox) throw bad('The mailbox is not connected yet: set OUTREACH_EMAIL and OUTREACH_APP_PASSWORD on Render.');
     try { await mailbox.verify(); } catch (e) { throw bad(`The mailbox refused: ${e.message}`); }
+    // The login works again: if that's why it paused, carry on by itself.
+    const resumed = mode() === 'paused' && /refused the login/.test(get('paused_reason') || '') && resume('a successful mailbox test');
     const mail = letter({ subject: `Test from ${AGENT_NAME}, your outreach agent`, body: `Hi Badji,\n\nThis is how ${AGENT_NAME}'s emails look: Georgia, a picture under the words, your signature and a small unsubscribe line.\n\nWarm regards,\nBadji`,
       image: 'swipe-match-chat.jpg', base: publicBase(), unsubscribeUrl: `${publicBase()}/api/outreach/unsubscribe/test`, mailbox: mailbox.address, org: 'PairMundo' });
     await mailbox.send({ to: notifyTo(), ...mail });
-    return { ok: true, to: notifyTo() };
+    return { ok: true, to: notifyTo(), resumed: !!resumed };
   }));
   api.post('/admin/outreach/messages/:id', admin, wrap(async (req) => {
     const m = db.prepare("SELECT * FROM outreach_messages WHERE id = ? AND direction = 'out'").get(Number(req.params.id));
