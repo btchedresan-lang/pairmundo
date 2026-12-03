@@ -27,6 +27,9 @@ export const MAX_CAP = 40;
 /** Days after the first email when the two follow-ups go; a re-engagement email gets one, after REVIVE_GAP days. */
 export const FOLLOW_UPS = [4, 10];
 const REVIVE_GAP = 7;
+/** The link under an email to the prospect's own one-pager, in their language. */
+const ONEPAGER_CAPTION = { en: 'Your one-page overview', es: 'Tu resumen de una página', fr: 'Votre présentation en une page', de: 'Ihre Übersicht auf einer Seite', pt: 'O seu resumo de uma página',
+  it: 'La vostra panoramica in una pagina', sv: 'Er översikt på en sida', nl: 'Uw overzicht op één pagina' };
 /** Days without an answer before a conversation gets its one gentle chase. */
 const CHASE_AFTER = 4;
 /** At most one nudge per partner agency in this many days. */
@@ -208,9 +211,9 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
   const render = (m, t) => {
     const lead = leadOf(t); const ag = agencyOf(t);
     const subject = m.subject || (t.subject ? (/^re:/i.test(t.subject) ? t.subject : `Re: ${t.subject}`) : 'PairMundo');
-    // An interested prospect's email shows their own one-pager under the words.
-    const image = m.kind === 'reply' && t.onepager && m.image && MEDIA[m.image]
-      ? { src: `/media/email/${m.image}`, alt: MEDIA[m.image].alt, link: `/partner-summary/${t.token}`, caption: 'Your one-page summary' } : m.image || 'swipe-match-chat.jpg';
+    // Answers and follow-ups show the prospect's own one-pager under the words, once there is one.
+    const image = ['reply', 'follow_up'].includes(m.kind) && t.onepager && m.image && MEDIA[m.image]
+      ? { src: `/media/email/${m.image}`, alt: MEDIA[m.image].alt, link: `/partner-summary/${t.token}`, caption: ONEPAGER_CAPTION[langOf(lead || ag)] || ONEPAGER_CAPTION.en } : m.image || 'swipe-match-chat.jpg';
     return letter({ subject, body: m.text, image, base: publicBase(), lang: langOf(lead || ag), org: lead?.name || ag?.name, partner: t.purpose === 'partner',
       unsubscribeUrl: `${publicBase()}/api/outreach/unsubscribe/${t.token}`, mailbox: mailbox?.address });
   };
@@ -396,7 +399,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       setStage(t.lead_id, 'replied', { next_action: 'Booking link sent: watch for the meeting.', next_action_on: day(addDays(CHASE_AFTER)) });
       if (d.callsheet) {
         if (lead) db.prepare('UPDATE partner_leads SET notes = trim(coalesce(notes, \'\') || ?) WHERE id = ?').run(`\n\nCall sheet (${AGENT_NAME}, ${day()}):\n${d.callsheet}`.slice(0, 5000), lead.id);
-        tellBadji(`${name} is interested`, `${name} (${t.email}) is interested. The agent answered with your booking link${t.onepager || d.onepager?.headline ? ` and a one-pager made for them: ${publicBase()}/partner-summary/${t.token}` : ''}.\n\nCall sheet:\n\n${d.callsheet}`);
+        tellBadji(`${name} is interested`, `${name} (${t.email}) is interested. ${AGENT_NAME} answered their questions${t.onepager || d.onepager?.headline ? ` with a one-pager made for them: ${publicBase()}/partner-summary/${t.token}` : ''}.\n\nCall sheet:\n\n${d.callsheet}`);
       }
     }
   };
@@ -471,6 +474,8 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
   };
   const queueFollowUp = async (t, lead, step) => {
     const e = await brain.followUp({ lead: { ...(lead || agencyOf(t) || {}), lang: langOf(lead || agencyOf(t)) }, step, history: historyOf(t), calendar: calendar() });
+    // Information first: the first follow-up brings a one-page overview made for them, unless they already have one.
+    if (e.onepager?.headline && !t.onepager) updThread(t.id, { onepager: JSON.stringify(e.onepager) });
     addOut(t, { kind: 'follow_up', text: e.text, image: MEDIA[e.image] ? e.image : 'swipe-match-chat.jpg' });
   };
 
@@ -679,7 +684,7 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
       <img class="wide" src="/media/email/swipe-match-chat.jpg" alt="Swipe, match and chat in the PairMundo app">
       <div class="grid">${(o.points || []).map((p) => `<div class="card"><h2>${esc(p.title)}</h2><p>${esc(p.text)}</p></div>`).join('')}</div>
       ${o.terms?.length ? `<div class="card"><h2>Terms for you</h2><ul>${o.terms.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
-      <div class="card"><h2>Next step</h2><p>${esc(o.next_step)}</p><p><a class="btn" href="${esc(calendar())}">Book a 15-minute call with Badji</a></p></div>
+      <div class="card"><h2>Next step</h2><p>${esc(o.next_step)}</p><p>Questions? Just reply to the email: Badji answers every one.</p><p><a class="btn" href="${esc(calendar())}">Or book a 15-minute call</a></p></div>
       <p class="muted">PairMundo · <a href="https://pairmundo.com">pairmundo.com</a></p>`));
   });
 

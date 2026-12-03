@@ -31,9 +31,11 @@ Other partners (employers, relocation firms, schools, au pair associations): the
 
 Meetings: a 15-minute video call with Badji, booked at {calendar}.`;
 
-export const PLAYBOOK = `How to handle a reply:
+export const PLAYBOOK = `Information first: most agencies want more information before they agree to a meeting. So give it freely and never make the call a condition. Answer every question fully by email, send their one-page overview, and keep answering questions by email for as long as they like. Suggest the 15-minute call only once they have the information (their one-pager, or answers to their questions), and always as an option next to "or just reply with your questions". A call is offered once per email at most.
+
+How to handle a reply:
 1. Work out what they really want or worry about (their pain point), from their words and what we know about them.
-2. Interested, or a question you can answer from the facts: answer it in a few sentences and invite them to book the 15-minute call with the booking link. Offer the tailored one-page summary (it is linked under the email).
+2. Interested, or a question you can answer from the facts: answer it fully, point to their one-page overview (made for them and linked under the email), and invite more questions by email. If they now have what they need, or the questions are best covered live, add that a 15-minute call is an option, with the booking link.
 3. An objection or a "no" with a reason: never accept the first no outright. Acknowledge it, then answer the pain point with ONE of: a reframe, terms from the facts that fit them (for example the free upload, the founding partner rate, the Closed Loop, showing au pairs only to partner agencies), or a smaller ask (5 profiles instead of 50, a one-page summary instead of a call, a call next month). Common ones:
    - "We have enough families or au pairs already": more choice for their clients, a second channel at no cost until a placement, start with 5 profiles.
    - "No time": we upload their list for them; 10 minutes of their time.
@@ -41,7 +43,7 @@ export const PLAYBOOK = `How to handle a reply:
    - "Families or au pairs will go around us": the Closed Loop hides contact details until they confirm; their code is on every profile.
    - "We don't work with apps or platforms": PairMundo is a tool for the agency; they stay in charge of their clients.
    - "Not now" or "busy season": ask when suits them, and set resume_on to that date (or about 6 weeks out).
-   - "Send more information": one or two sentences, the one-pager under the email, and the booking link.
+   - "Send more information" or "send it by email first": that is a yes to information, not a no. Give the two or three points that matter most to them in the email itself, point to their one-pager under the email, and invite questions by email. The booking link is only a soft option at the end.
 4. If they already said no once and we already answered with a reframe or smaller ask, and they say no again: thank them warmly, leave the door open, and close (action "close"). Never push a third time.
 5. They ask to stop, to unsubscribe or be removed, say "no thanks" with nothing else, or are annoyed: category "unsubscribe", action "stop". Never argue with this.
 6. They point to a colleague or another address: category "referral", put the address in new_contact_email, and reply thanking them.
@@ -69,29 +71,47 @@ export const templateFirst = ({ name, kind, contact, revive = false }) => {
       ? "You can bring your own families and au pairs into a Closed Loop: a closed PairMundo space just for your agency, where you approve every family and contact details stay hidden until you confirm the placement. It's free for 3 months, then €129 a month (€97 for founding partners in the first year) and €75 per au pair placed. What you charge your families stays up to you."
       : 'Families you work with can get 30 free days of the Family Pass with your own partner code, and you can see how many joined through you.';
   return { subject: revive ? `PairMundo is live: a quick follow-up for ${name}` : kind === 'sending' ? `Free PairMundo profiles for ${name}'s au pairs` : `PairMundo and ${name}`,
-    text: [hi, open, offer, 'Could we have a 15-minute call this week or next? I can also send a one-page summary first.', 'Warm regards,\nBadji'].join('\n\n'),
+    text: [hi, open, offer, `The one-pager under this email has the details. Would it help if I sent you a short overview made for ${name}? Or just reply with any question and I'll answer by email.`, 'Warm regards,\nBadji'].join('\n\n'),
     image: kind === 'host' ? 'closed-loop-for-agencies.jpg' : 'pricing-for-agencies.jpg' };
 };
-export const templateFollowUp = ({ name, contact, step }) => ({
+export const templateFollowUp = ({ name, contact, step, kind }) => ({
   subject: null, // a reply in the same thread keeps its subject
   text: [contact ? `Hi ${contact.split(' ')[0]},` : `Hi ${name} team,`,
-    step === 1 ? 'Just bringing my note below back to the top of your inbox. Would a 15-minute call suit you, or shall I send the one-page summary first?'
+    step === 1 ? "Most agencies like to see the details before talking, so I put together a one-page overview for you: it's linked under this email, with the terms that apply to you. Any questions, just reply here. And if a 15-minute call is easier at some point, I'm happy to do that too."
       : "I'll leave it here for now so I don't crowd your inbox. If PairMundo could help later, just reply to this email and I'll be glad to pick it up.",
     'Warm regards,\nBadji'].join('\n\n'),
-  image: 'swipe-match-chat.jpg',
+  image: step !== 1 ? 'swipe-match-chat.jpg' : kind === 'host' ? 'closed-loop-for-agencies.jpg' : 'pricing-for-agencies.jpg',
+  onepager: step === 1 ? templateOnepager({ name, kind }) : null,
 });
+
+/** A one-page overview from the facts, for when there is no Claude to tailor one. */
+export const templateOnepager = ({ name, kind }) => (kind === 'host'
+  ? { headline: `A closed PairMundo space for ${name}`, intro: 'Bring your own families and au pairs into a Closed Loop: you approve every family, and contact details stay hidden until you confirm the placement.',
+    points: [{ title: 'Your clients stay yours', text: 'Families and au pairs only see each other inside your space, with your agency on every profile.' }, { title: 'Less admin', text: 'Swipe, match and chat in one app, with ID checks and two-way reviews.' }, { title: 'More au pairs to choose from', text: 'Sending agencies list prepared au pairs on PairMundo, so your families have more choice.' }],
+    terms: ['Free for 3 months', 'Then €129 a month (€97 for founding partners in year one)', '€75 per au pair placed', 'What you charge your families stays up to you'],
+    next_step: 'Reply to the email with any question. If a short call is easier, book 15 minutes with Badji.' }
+  : kind === 'sending'
+    ? { headline: `Free PairMundo profiles for ${name}'s au pairs`, intro: 'Host families are looking for au pairs on PairMundo now. They can find the ones you prepare, with your agency on each profile.',
+      points: [{ title: 'Free to list', text: 'No monthly fee and no card to start.' }, { title: 'We do the upload', text: 'Send a list and we invite your au pairs for you.' }, { title: 'You stay in charge', text: 'You keep your au pairs, prices, contracts and interviews.' }],
+      terms: ['Listing is free', '€100 only when one of your au pairs is placed'],
+      next_step: 'Reply to the email with any question, or send the list. If a short call is easier, book 15 minutes with Badji.' }
+    : { headline: `PairMundo for ${name}`, intro: 'An app where au pairs and host families find each other, with ID checks and two-way reviews.',
+      points: [{ title: 'A gift for your families', text: 'Families you work with get 30 free days of the Family Pass with your own partner code.' }, { title: 'See the impact', text: 'You can see how many joined through you.' }],
+      terms: ['Free for partners'], next_step: 'Reply to the email with any question. If a short call is easier, book 15 minutes with Badji.' });
 
 const schema = (properties) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
 const s = { type: 'string' };
 const IMAGE = { type: 'string', enum: MEDIA_NAMES };
 const FIRST_SCHEMA = schema({ subject: s, text: s, image: IMAGE });
+const ONEPAGER = schema({ headline: s, intro: s, points: { type: 'array', items: schema({ title: s, text: s }) }, terms: { type: 'array', items: s }, next_step: s });
+const FOLLOW_SCHEMA = schema({ subject: s, text: s, image: IMAGE, onepager: ONEPAGER });
 const REPLY_SCHEMA = schema({
   category: { type: 'string', enum: ['interested', 'question', 'objection', 'not_now', 'decline', 'unsubscribe', 'out_of_office', 'booked', 'referral', 'wrong_person', 'other'] },
   summary: s, pain_point: s,
   action: { type: 'string', enum: ['reply', 'escalate', 'stop', 'close', 'wait', 'none'] },
   reply_text: s, image: IMAGE, resume_on: s, new_contact_email: s, escalate_reason: s,
   stage: { type: 'string', enum: ['', 'replied', 'meeting', 'declined'] },
-  onepager: schema({ headline: s, intro: s, points: { type: 'array', items: schema({ title: s, text: s }) }, terms: { type: 'array', items: s }, next_step: s }),
+  onepager: ONEPAGER,
   callsheet: s,
 });
 const NUDGE_SCHEMA = schema({ subject: s, text: s, in_app_note: s, image: IMAGE });
@@ -128,11 +148,11 @@ export function createBrain({ client } = {}) {
 Language: ${lead.lang || 'en'}. Organisation: ${lead.name}${lead.country ? ` (${lead.country})` : ''}. Type: ${lead.kind}. Website: ${lead.website || 'unknown'}. Contact: ${lead.contact_name || 'unknown'}.
 What we know: ${lead.notes || 'nothing more'}.
 ${prepared ? `A tailored pitch we wrote for them earlier (reuse its specific points, but its dates and prices may be out of date: the facts win): ${prepared}` : ''}
-Lead with what is in it for them, mention the terms that fit their type, and ask for a 15-minute call (don't paste the booking link in a first email). Choose the picture that best supports the email (pricing-for-agencies.jpg suits sending agencies, closed-loop-for-agencies.jpg suits host agencies). Subject: short, specific, no clickbait.` });
+Lead with what is in it for them and mention the terms that fit their type. Most agencies want information before a meeting, so don't ask for a call: the one ask is a light one, whether they'd like a one-page overview made for their agency, or to reply with any question. The picture's one-pager under the email already gives the details. Choose the picture that best supports the email (pricing-for-agencies.jpg suits sending agencies, closed-loop-for-agencies.jpg suits host agencies). Subject: short, specific, no clickbait.` });
     },
     async followUp({ lead, step, history, calendar }) {
-      return ask({ system: sys(calendar), format: FIRST_SCHEMA, effort: 'low', user: `Write follow-up ${step} of 2 in the same thread (subject is ignored; set it to ""). Language: ${lead.lang || 'en'}. Organisation: ${lead.name}, type ${lead.kind}.
-${step === 1 ? 'Add one new, concrete reason to talk that the first email did not use, and make a smaller ask (a one-page summary, or a call).' : 'The last one: very short and gracious, leave the door open, no pressure.'}
+      return ask({ system: sys(calendar), format: FOLLOW_SCHEMA, effort: step === 1 ? 'medium' : 'low', user: `Write follow-up ${step} of 2 in the same thread (subject is ignored; set it to ""). Language: ${lead.lang || 'en'}. Organisation: ${lead.name}, type ${lead.kind}. What we know: ${lead.notes || 'nothing more'}.
+${step === 1 ? 'This one brings the information: fill "onepager" (English: a headline, a 1 to 2 sentence intro, 3 to 4 points each answering a likely need of this kind of organisation, the terms that apply to them, and the next step: questions by email, or a 15-minute call if easier). The email says in a sentence that you made a one-page overview for them (it is linked under the email), adds one new concrete point the earlier emails did not use, and invites questions by email. A call is only a soft option at the end. If the thread shows they already replied, answer what is still open instead.' : 'The last one: very short and gracious, leave the door open, no pressure. Leave "onepager" empty.'}
 Earlier emails in this thread:\n${history}` });
     },
     async handleReply({ who, history, inbound, calendar, stats }) {
@@ -165,7 +185,7 @@ For each: name, website, the published business email, country as a 2-letter cod
 export const fallbackBrain = {
   ai: false,
   async firstEmail({ lead, revive }) { return templateFirst({ name: lead.name, kind: lead.kind, contact: lead.contact_name, revive }); },
-  async followUp({ lead, step }) { return templateFollowUp({ name: lead.name, contact: lead.contact_name, step }); },
+  async followUp({ lead, step }) { return templateFollowUp({ name: lead.name, contact: lead.contact_name, step, kind: lead.kind }); },
   async handleReply({ inbound }) {
     const t = `${inbound.subject}\n${inbound.text}`.toLowerCase();
     if (/unsubscribe|remove me|stop (emailing|sending)|no thanks|nein danke|non merci|no gracias|não obrigado|nej tack/.test(t)) {

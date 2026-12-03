@@ -6,6 +6,7 @@ import { openDb } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { hashPassword } from '../server/auth.js';
 import { letter } from '../server/outreach-mail.js';
+import { templateFirst, templateFollowUp } from '../server/outreach-brain.js';
 
 // The outreach agent with a pretend mailbox and a pretend Claude, so every step can be checked without sending email.
 let server; let base; let db; let app;
@@ -25,7 +26,8 @@ const decisions = [];
 const brain = {
   ai: true,
   async firstEmail({ lead, revive }) { return { subject: `${revive ? 'Again' : 'Hello'} ${lead.name}`, text: `Hi ${lead.name} team,\n\nA short note in ${lead.lang}.\n\nWarm regards,\nBadji`, image: lead.kind === 'host' ? 'closed-loop-for-agencies.jpg' : 'pricing-for-agencies.jpg' }; },
-  async followUp({ step }) { return { subject: '', text: `Follow-up ${step}.\n\nWarm regards,\nBadji`, image: 'swipe-match-chat.jpg' }; },
+  async followUp({ step, lead }) { return { subject: '', text: `Follow-up ${step}.\n\nWarm regards,\nBadji`, image: step === 1 ? 'pricing-for-agencies.jpg' : 'swipe-match-chat.jpg',
+    onepager: step === 1 ? { headline: `More au pairs for ${lead.name}`, intro: 'Made for you.', points: [{ title: 'Free to list', text: 'No monthly fee.' }], terms: ['€100 per placement'], next_step: 'Reply with questions.' } : { headline: '', intro: '', points: [], terms: [], next_step: '' } }; },
   async handleReply(x) { decisions.push(x); const d = nextDecision; nextDecision = null; return d; },
   async nudge({ agency }) { return { subject: `How is ${agency.name} doing?`, text: 'Hi,\n\nShall we upload your au pairs for you?\n\nWarm regards,\nBadji', in_app_note: 'Send Badji your list and we invite them with {code}.', image: 'we-upload-your-au-pairs.jpg' }; },
   async scout() { return { leads: [{ name: 'Fresh Agency', website: 'https://fresh.test', email: 'hello@fresh.test', country: 'ES', kind: 'sending', lang: 'es', why: 'Active' }, { name: 'Known One', website: '', email: 'info@known.test', country: 'ES', kind: 'host', lang: 'es', why: '' }] }; },
@@ -67,6 +69,16 @@ const lead = (email) => db.prepare('SELECT * FROM partner_leads WHERE email = ?'
 const threadOf = (email) => db.prepare('SELECT * FROM outreach_threads WHERE email = ? ORDER BY id DESC').get(email);
 const sendAll = async (n = 10) => { for (let i = 0; i < n; i++) await app.outreach.sendDue(); };
 let admin;
+
+test('information first: without Claude, the first email asks no meeting and follow-up 1 brings a one-pager', () => {
+  const first = templateFirst({ name: 'Agency X', kind: 'sending' });
+  assert.doesNotMatch(first.text, /call this week|have a 15-minute call/);
+  assert.match(first.text, /overview/);
+  const fu = templateFollowUp({ name: 'Agency X', step: 1, kind: 'host' });
+  assert.match(fu.onepager.headline, /Agency X/);
+  assert.equal(fu.image, 'closed-loop-for-agencies.jpg');
+  assert.equal(templateFollowUp({ name: 'Agency X', step: 2 }).onepager, null);
+});
 
 test('the letter: Georgia, a picture, the signature and a small working unsubscribe line', () => {
   const m = letter({ subject: 'Hi', body: 'Hi team,\n\nA note.\n\nWarm regards,\nBadji', image: 'pricing-for-agencies.jpg', base: 'https://pairmundo.test', lang: 'de', org: 'Agentur X',
@@ -126,6 +138,11 @@ test('follow-ups on day 4 and day 10 go in the same thread, then it stops', asyn
   assert.ok(fu, 'first follow-up');
   assert.equal(fu.inReplyTo, t.root_message_id);
   assert.match(fu.subject, /^Re: Edited subject/);
+  // Information first: the first follow-up brings a one-pager made for them, linked under the words.
+  assert.match(fu.html, new RegExp(`partner-summary/${t.token}`));
+  assert.match(fu.html, /Your one-page overview|översikt|resumen|présentation|Übersicht/);
+  const page = await fetch(`${base}/partner-summary/${t.token}`);
+  assert.match(await page.text(), /More au pairs for/);
   db.prepare('UPDATE outreach_threads SET first_sent_at = ? WHERE id = ?').run(ago(11), t.id);
   await app.outreach.plan(); await sendAll();
   assert.ok(sent.find((m) => m.to === 'info@agency1.test' && m.text.startsWith('Follow-up 2')));
