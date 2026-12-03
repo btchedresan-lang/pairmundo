@@ -3308,7 +3308,7 @@ async function adminOutreach(head, part) {
   const count = { today: s.waiting.length, agencies: h ? h.rows.filter((r) => r.issues.length).length : 0, contacts: s.suppression.length };
   const tabs = `<nav class="subtabs" aria-label="${esc(s.name)}">${OUT_TABS.map(([k, label]) => `<a href="#/admin/outreach${k === 'today' ? '' : `/${k}`}" class="${k === sub ? 'active' : ''}">${label}${count[k] ? ` <span class="badge">${count[k]}</span>` : ''}</a>`).join('')}</nav>`;
   const status = `<section class="admin-section"><div class="card"><div class="spread"><h2 style="margin:0">${s.mode === 'paused' ? '⏸️' : s.mode === 'auto' ? '🟢' : '🟡'} ${esc(s.name)} ${OUT_MODE[s.mode]}</h2>
-      <div class="row" style="gap:6px;flex-wrap:wrap">${['approval', 'auto', 'paused'].filter((x) => x !== s.mode).map((x) => `<button class="btn ${x === 'paused' ? 'ghost' : 'secondary'} sm" data-mode="${x}">${{ approval: 'Approve every email', auto: 'Let it run on its own', paused: 'Pause' }[x]}</button>`).join('')}</div></div>
+      <div class="row" style="gap:6px;flex-wrap:wrap">${s.mode === 'paused' ? '<button class="btn sm" data-mode="resume">Resume</button>' : ''}${['approval', 'auto', 'paused'].filter((x) => x !== s.mode && !(s.mode === 'paused' && x === s.mode_before_pause)).map((x) => `<button class="btn ${x === 'paused' ? 'ghost' : 'secondary'} sm" data-mode="${x}">${{ approval: 'Approve every email', auto: 'Let it run on its own', paused: 'Pause' }[x]}</button>`).join('')}</div></div>
       ${s.paused_reason ? `<p><strong>Why it paused:</strong> ${esc(s.paused_reason)}</p>` : ''}
       <div class="kpi-row" style="margin:12px 0 0">
         <div class="kpi ${s.mailbox ? 'clear' : 'attention'}"><div class="kpi-label">Mailbox</div><div class="small">${s.mailbox ? esc(s.mailbox) : 'Not connected yet: it only drafts'}</div></div>
@@ -3355,7 +3355,7 @@ async function adminOutreach(head, part) {
   const outSettings = document.getElementById('outSettings');
   if (outSettings) outSettings.onsubmit = (e) => { e.preventDefault(); const f = formData(e.target); act(() => api('/admin/outreach/settings', { method: 'POST', body: { ...f, daily_cap: Number(f.daily_cap) } }), 'Saved.'); };
   document.querySelectorAll('[data-job]').forEach((b) => { b.onclick = () => act(() => (b.dataset.job === 'test' ? api('/admin/outreach/test', { method: 'POST' }) : api('/admin/outreach/run', { method: 'POST', body: { job: b.dataset.job } })),
-    (r) => (b.dataset.job === 'test' ? `Connected. A test email went to ${r.to}.` : b.dataset.job === 'scout' ? `Scouted ${r.region}: ${r.added.length} new.` : 'Done.')); });
+    (r) => (b.dataset.job === 'test' ? `Connected. A test email went to ${r.to}.${r.resumed ? ` ${s.name} is running again and retries the emails that failed.` : ''}` : b.dataset.job === 'scout' ? `Scouted ${r.region}: ${r.added.length} new.` : 'Done.')); });
   document.querySelectorAll('[data-msg]').forEach((c) => c.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => {
     const body = { action: b.dataset.act, text: c.querySelector('[data-f="text"]').value };
     const sub = c.querySelector('[data-f="subject"]'); if (sub) body.subject = sub.value;

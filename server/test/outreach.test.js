@@ -267,3 +267,26 @@ test('the daily summary reaches Badji', async () => {
   assert.match(text, /Sent: /);
   assert.ok(outbox.some((m) => /^\[Mundi\] Today/.test(m.subject)));
 });
+
+test('a refused login pauses Mundi; a good mailbox test resumes it and retries the failed email', async () => {
+  await call(admin, 'POST', '/admin/outreach/settings', { mode: 'auto' });
+  db.prepare("INSERT INTO partner_leads (name, kind, email, stage, country) VALUES ('Login Test Agency', 'sending', 'hi@logintest.test', 'target', 'SE')").run();
+  await app.outreach.plan();
+  const m = db.prepare("SELECT * FROM outreach_messages WHERE email = 'hi@logintest.test'").get();
+  assert.equal(m.status, 'queued');
+  db.prepare("UPDATE outreach_messages SET status = 'skipped' WHERE status = 'queued' AND id <> ?").run(m.id);
+  const realSend = mailbox.send;
+  mailbox.send = async () => { throw new Error('Invalid login: 534-5.7.9 Application-specific password required.'); };
+  await app.outreach.sendDue();
+  mailbox.send = realSend;
+  let s = (await call(admin, 'GET', '/admin/outreach')).body;
+  assert.equal(s.mode, 'paused');
+  assert.equal(s.mode_before_pause, 'auto');
+  assert.equal(db.prepare('SELECT status FROM outreach_messages WHERE id = ?').get(m.id).status, 'failed');
+  const t = await call(admin, 'POST', '/admin/outreach/test');
+  assert.equal(t.body.resumed, true);
+  s = (await call(admin, 'GET', '/admin/outreach')).body;
+  assert.equal(s.mode, 'auto', 'back to how it ran before');
+  await sendAll();
+  assert.ok(sent.some((x) => x.to === 'hi@logintest.test'), 'the failed email went out after all');
+});
