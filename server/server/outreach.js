@@ -762,8 +762,10 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
       if (!['approval', 'auto', 'paused'].includes(b.mode)) throw bad('Mode is approval, auto or paused.');
       set('mode', b.mode);
       if (b.mode !== 'paused') set('paused_reason', null);
-      // Switching back to approval by hand means Badji wants to keep approving.
-      set('keep_approval', b.mode === 'approval' ? '1' : '0');
+      // Choosing approval during the first week keeps the planned switch to running on its own; choosing it after
+      // that week means Badji wants to keep approving.
+      const trial = get('auto_on') && day() < get('auto_on');
+      set('keep_approval', b.mode === 'approval' && !trial ? '1' : '0');
       if (b.mode === 'auto') db.prepare("UPDATE outreach_messages SET status = 'queued' WHERE status = 'draft'").run();
       event('mode', `Mode set to ${b.mode} by ${req.user.name || 'the admin'}.`);
     }
