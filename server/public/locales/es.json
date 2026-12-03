@@ -1524,10 +1524,6 @@
   "Add a card": "Añadir tarjeta",
   "Thank you! Your card is saved.": "¡Gracias! Tu tarjeta está guardada.",
   "A placement fee is waiting for your card. The family and au pair can share contact details once it is paid. Check your card under Manage billing.": "Una tarifa de colocación espera tu tarjeta. La familia y el au pair podrán compartir sus datos cuando se pague. Revisa tu tarjeta en Gestionar facturación.",
-  "Everyone you invited through PairMundo, and everyone who signed up with your link or code. Check their status, and contact anyone who hasn't moved forward.": "Todas las personas que invitaste a través de PairMundo y todas las que se registraron con tu enlace o código. Revisa su estado y contacta a quien no haya avanzado.",
-  "People you sent a link to show up here once they sign up.": "Las personas a las que enviaste un enlace aparecen aquí cuando se registran.",
-  "Status steps": "Pasos del estado",
-  "Signed up": "Registrado",
   "Profile live": "Perfil publicado",
   "Step {n} of {total}": "Paso {n} de {total}",
   "Next: they create their account from your invitation or link.": "Siguiente: crear su cuenta desde tu invitación o enlace.",
@@ -1536,5 +1532,6 @@
   "Next: they verify their ID in the app.": "Siguiente: verificar su identidad en la app.",
   "Next: a placement with a family or au pair.": "Siguiente: una colocación con una familia o au pair.",
   "Done: placed with a family or au pair.": "Listo: colocado con una familia o au pair.",
-  "Aim: {goal} live au pairs, so families in your space have a real choice": "Meta: {goal} au pairs publicados, para que tus familias tengan donde elegir"
+  "Aim: {goal} live au pairs, so families in your space have a real choice": "Meta: {goal} au pairs publicados, para que tus familias tengan donde elegir",
+  "Everyone you invited through PairMundo, and everyone who signed up with your link or code (people you only sent a link to appear once they sign up). Contact anyone who hasn't moved forward.": "Todas las personas que invitaste a través de PairMundo y todas las que se registraron con tu enlace o código (quien solo recibió un enlace aparece al registrarse). Contacta a quien no haya avanzado."
 }

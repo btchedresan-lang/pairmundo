@@ -1471,11 +1471,6 @@
   "Add a card": "Lägg till kort",
   "Thank you! Your card is saved.": "Tack! Ert kort är sparat.",
   "A placement fee is waiting for your card. The family and au pair can share contact details once it is paid. Check your card under Manage billing.": "En placeringsavgift väntar på ert kort. Familjen och au pairen kan dela kontaktuppgifter när den är betald. Kontrollera ert kort under Hantera fakturering.",
-  "Everyone you invited through PairMundo, and everyone who signed up with your link or code. Check their status, and contact anyone who hasn't moved forward.": "Alla du bjudit in via PairMundo och alla som registrerat sig med din länk eller kod. Kolla deras status och kontakta dem som inte kommit vidare.",
-  "People you sent a link to show up here once they sign up.": "De du skickat en länk till syns här när de registrerat sig.",
-  "Status steps": "Statussteg",
-  "Invited": "Inbjuden",
-  "Signed up": "Registrerad",
   "Profile live": "Profilen är live",
   "Step {n} of {total}": "Steg {n} av {total}",
   "Next: they create their account from your invitation or link.": "Nästa: de skapar sitt konto via din inbjudan eller länk.",
@@ -1484,5 +1479,6 @@
   "Next: they verify their ID in the app.": "Nästa: de verifierar sitt ID i appen.",
   "Next: a placement with a family or au pair.": "Nästa: en placering med en familj eller au pair.",
   "Done: placed with a family or au pair.": "Klart: placerad med en familj eller au pair.",
-  "Aim: {goal} live au pairs, so families in your space have a real choice": "Mål: {goal} au pairer live, så att familjerna hos er har ett riktigt urval"
+  "Aim: {goal} live au pairs, so families in your space have a real choice": "Mål: {goal} au pairer live, så att familjerna hos er har ett riktigt urval",
+  "Everyone you invited through PairMundo, and everyone who signed up with your link or code (people you only sent a link to appear once they sign up). Contact anyone who hasn't moved forward.": "Alla du bjudit in via PairMundo och alla som registrerat sig med din länk eller kod (de som bara fått en länk syns när de registrerat sig). Kontakta dem som inte kommit vidare."
 }
