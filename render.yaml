@@ -46,6 +46,14 @@ services:
       # Optional automatic photo check with Claude. Leave empty to keep it off.
       - key: ANTHROPIC_API_KEY
         sync: false
+      # The outreach agent's own mailbox on a separate domain (Google Workspace app password). Empty = it only drafts.
+      - key: OUTREACH_EMAIL
+        sync: false
+      - key: OUTREACH_APP_PASSWORD
+        sync: false
+      # Where escalations and the daily summary go.
+      - key: OUTREACH_NOTIFY_EMAIL
+        sync: false
       # Optional nightly database backups to a second, private bucket (uses the S3_* endpoint and keys above).
       - key: BACKUP_BUCKET
         sync: false

@@ -10,6 +10,9 @@ import { buildAgreement, buildHostLetter, cleanTerms, defaultTerms, REQUIRED_TER
 import { DEMO_LOGINS, isDemoEmail } from './demo.js';
 import { createMailer, withMedia, welcomeEmail, agencyFamilyInviteEmail, agencyUpdateEmail, agencyUploadOfferEmail, agencyLeadEmail, agencyNetworkInviteEmail, ambassadorInviteEmail, codeEmail, launchEmail, accountInviteEmail, profileInviteEmail, referenceEmail, teamInviteEmail, waitlistEmail } from './mailer.js';
 import { mountPipeline } from './pipeline.js';
+import { mountOutreach } from './outreach.js';
+import { createGmailMailbox } from './outreach-mail.js';
+import { createBrain } from './outreach-brain.js';
 import { mountHiring } from './hiring.js';
 import { mountNearby } from './nearby.js';
 import { mountCommunity } from './community.js';
@@ -120,7 +123,7 @@ export function seedPrograms(db) {
   }
 }
 
-export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo } = {}) {
+export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo, outreachMailbox = createGmailMailbox(), outreachBrain = createBrain(), now } = {}) {
   const UPLOAD_DIR = process.env.UPLOAD_DIR || 'data/uploads';
   // Demo accounts' addresses don't exist, so nothing is sent to them.
   const sendMail = mailer;
@@ -3368,6 +3371,11 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
   const pipelineApi = mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDate, normEmail, csvCell, mailer, publicBase, hashPassword, notify, teamInviteEmail });
   const { addTeamMember } = pipelineApi;
   growthPay = pipelineApi;
+  // The outreach agent: prospecting, replies and partner care up to a booked call (outreach.js).
+  const outreach = mountOutreach(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, notify, mailbox: outreachMailbox, brain: outreachBrain,
+    ...(now ? { now } : {}), settleWaitingAccounts: () => partners.settleAllSuggested(), agencyStats: (a) => agencyStats(a), pendingLogins: () => partners.pendingLogins() });
+  app.runOutreach = outreach.tick;
+  app.outreach = outreach;
   mountHiring(api, { db, wrap, requireRole, rateLimit, HttpError, str, normEmail, mailer, publicBase, notify, video, addTeamMember });
   const community = mountCommunity(api, { db, wrap, requireAuth, requireRole, HttpError, str, normEmail, hashPassword, mailer, withMedia, publicBase, notify, csvCell, shortName });
   const nearby = mountNearby(api, { db, wrap, requireAuth, requireRole, HttpError, str, tx, notify, publicUser, getUser, getProfile, blockedBetween, closedApart,
@@ -3894,6 +3902,9 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
       },
       pending_verification: n(`SELECT COUNT(*) n FROM users u WHERE ${REAL} AND u.email_verified = 1 AND u.id_verified = 0`),
       pending_certificates: n("SELECT COUNT(*) n FROM certificate_proofs WHERE status = 'pending'"),
+      // The outreach agent: what waits for Badji (held = money, contracts, odd cases) and drafts to approve.
+      outreach_held: n("SELECT COUNT(*) n FROM outreach_messages WHERE direction = 'out' AND status = 'held'"),
+      outreach_waiting: n("SELECT COUNT(*) n FROM outreach_messages WHERE direction = 'out' AND status IN ('held', 'draft', 'failed')"),
       open_requests: n(`SELECT COUNT(*) n FROM match_requests WHERE status = 'pending' AND from_user NOT IN ${FAKE_IDS} AND to_user NOT IN ${FAKE_IDS}`),
       matches: n(`SELECT COUNT(*) n FROM match_requests WHERE status = 'accepted' AND from_user NOT IN ${FAKE_IDS} AND to_user NOT IN ${FAKE_IDS}`),
       placements_active: n(`SELECT COUNT(*) n FROM placements WHERE status IN ('confirmed','active') AND family_id NOT IN ${FAKE_IDS} AND aupair_id NOT IN ${FAKE_IDS}`),

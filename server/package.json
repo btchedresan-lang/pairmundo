@@ -17,6 +17,9 @@
     "@anthropic-ai/sdk": "^0.131.0",
     "@aws-sdk/client-s3": "^3.1146.0",
     "express": "^5.1.0",
+    "imapflow": "^2.12.2",
+    "mailparser": "^3.15.2",
+    "nodemailer": "^10.6.3",
     "qrcode": "^1.5.4"
   },
   "optionalDependencies": {

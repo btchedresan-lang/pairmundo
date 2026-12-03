@@ -54,4 +54,6 @@ setTimeout(contacts, 60 * 1000).unref();
 setInterval(contacts, 60 * 60 * 1000).unref();
 // Messages and the launch email the admin scheduled ahead of time: check every minute.
 setInterval(() => { app.runScheduled().catch((e) => console.error('Scheduled sends failed:', e.message)); }, 60 * 1000).unref();
+// The outreach agent: reads replies, plans and sends, a run every 2 minutes (outreach.js).
+setInterval(() => { app.runOutreach().catch((e) => console.error('Outreach agent failed:', e.message)); }, 2 * 60 * 1000).unref();
 app.listen(port, () => console.log(`PairMundo running on http://localhost:${port}`));
