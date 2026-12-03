@@ -290,3 +290,16 @@ test('a refused login pauses Mundi; a good mailbox test resumes it and retries t
   await sendAll();
   assert.ok(sent.some((x) => x.to === 'hi@logintest.test'), 'the failed email went out after all');
 });
+
+test('going back to approval in the first week keeps the planned switch to running on its own', async () => {
+  const future = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+  db.prepare("INSERT OR REPLACE INTO outreach_settings (key, value) VALUES ('auto_on', ?)").run(future);
+  await call(admin, 'POST', '/admin/outreach/settings', { mode: 'approval' });
+  let s = (await call(admin, 'GET', '/admin/outreach')).body;
+  assert.equal(s.mode, 'approval');
+  assert.equal(s.keep_approval, false);
+  db.prepare("UPDATE outreach_settings SET value = '2026-01-01' WHERE key = 'auto_on'").run();
+  await call(admin, 'POST', '/admin/outreach/settings', { mode: 'approval' });
+  s = (await call(admin, 'GET', '/admin/outreach')).body;
+  assert.equal(s.keep_approval, true, 'after the first week it means keep approving');
+});
