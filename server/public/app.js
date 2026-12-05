@@ -3415,7 +3415,7 @@ async function adminSocial(head, part) {
       <div data-thumb style="flex:none;cursor:pointer">${socMedia(p.thumb, `width:96px;height:${p.format === 'post' ? 120 : 170}px;object-fit:cover;border-radius:10px;display:block`)}</div>
       <div style="flex:1;min-width:0">
         <div class="spread"><strong>${esc(p.when)}</strong>${socChip(p.status)}</div>
-        <div class="muted small">${p.format !== 'post' ? `<strong>${SOC_FORMAT[p.format]}</strong> · ` : ''}${SOC_AUDIENCE[p.audience] || 'Your own post'} · ${esc(s.all_languages[p.lang] || p.lang || '')}${p.theme ? ` · ${esc(p.theme)}` : ''}${p.stock_credit ? ` · <span title="${esc(p.stock_credit)}">📷 ${esc(p.stock_credit.split(' · ')[0])}</span>` : ''}</div>
+        <div class="muted small">${p.format !== 'post' ? `<strong>${SOC_FORMAT[p.format]}</strong> · ` : ''}${SOC_AUDIENCE[p.audience] || 'Your own post'} · ${esc(s.all_languages[p.lang] || p.lang || '')}${p.theme ? ` · ${esc(p.theme)}` : ''}${p.stock_credit ? ` · <span title="${esc(p.stock_credit)}">📷 ${esc(p.stock_credit.split(' · ')[0])}</span>` : ''}${p.music_title ? ` · 🎵 ${esc(p.music_title)}` : ''}</div>
         ${p.format === 'story' ? '<p class="small muted" style="margin:8px 0">A Story shows only the picture, for 24 hours, on Facebook and Instagram.</p>' : `<p class="small" style="white-space:pre-wrap;margin:8px 0">${preview(String(p.caption_fb || '').replaceAll('{link}', '🔗 its tracked link'))}</p>`}
         ${p.error ? `<p class="small" style="color:var(--warn)">${esc(p.error)}</p>` : ''}
         <div class="row" style="gap:6px;flex-wrap:wrap">
