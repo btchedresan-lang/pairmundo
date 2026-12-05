@@ -516,7 +516,6 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
   const adsBudget = () => Math.max(0, Number(get('ads_budget')) || 0);
   const countryList = (key, def) => String(get(key) ?? def).split(',').map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z]{2}$/.test(x));
   const familyCountries = () => countryList('ads_family_countries', 'SE');
-  const aupairCountries = () => countryList('ads_aupair_countries', 'SE,DE,ES,FR,IT,PT,PL,BR,CO,MX,AR,PH,ZA,UA,GE');
   const adRows = (where = "status = 'active'") => db.prepare(`SELECT * FROM social_ads WHERE ${where} ORDER BY started_at DESC`).all();
   const money = (n, cur = get('ads_currency') || 'SEK') => `${Math.round(n)} ${cur}`;
   const endAd = (a, status, reason) => db.prepare('UPDATE social_ads SET status = ?, reason = ?, updated_at = ? WHERE id = ?').run(status, reason, iso(), a.id);
@@ -561,34 +560,33 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     const promised = adRows().reduce((t, a) => t + a.daily * Math.max(0, (Date.parse(a.ends_at) - now().getTime()) / 86400000), 0);
     const daily = Math.max(1, Math.floor(budget / (BOOST_DAYS * 4)));
     if (spent + promised + daily * BOOST_DAYS > budget) return { done, waiting: 'budget' };
-    // The best post of the last 2 weeks (at least a day old, so it has results) that wasn't boosted yet.
+    // Only host families pay, so only family posts are boosted, to parents: the best of the last 2 weeks (at least a day
+    // old, so it has results) that wasn't boosted yet.
     const boosted = new Set(adRows('1 = 1').map((a) => a.post_id));
-    const best = db.prepare("SELECT * FROM social_posts WHERE status IN ('published', 'partial') AND fb_id IS NOT NULL AND format <> 'story' AND published_at BETWEEN ? AND ?")
+    const best = db.prepare("SELECT * FROM social_posts WHERE status IN ('published', 'partial') AND fb_id IS NOT NULL AND format <> 'story' AND audience = 'family' AND published_at BETWEEN ? AND ?")
       .all(new Date(now().getTime() - 14 * 86400000).toISOString(), new Date(now().getTime() - 86400000).toISOString())
       .filter((p) => !boosted.has(p.id)).map((p) => ({ ...p, pts: score(metricsOf(p)) + 10 * signupsFor(sourceKey(p)) }))
       .filter((p) => p.pts > 0).sort((a, b) => b.pts - a.pts)[0];
     if (!best) return { done, waiting: 'posts' };
-    // Posts that recruit au pairs are job ads to Meta (Employment category); family posts target parents' ages.
-    const employment = best.audience !== 'family';
     const ends = new Date(now().getTime() + BOOST_DAYS * 86400000);
-    const defaults = employment ? aupairCountries() : familyCountries();
+    const defaults = familyCountries();
     // The audience: designed for this post, learning from how earlier audiences did, then looked up at Meta.
     let audience = null; let note = 'Broad: your countries only.';
     try {
       const past = adRows("status <> 'failed' AND targeting IS NOT NULL").slice(0, 10).map((a) => `- ${a.targeting}: ${money(a.spend)}, ${a.clicks} clicks${a.clicks ? ` (${money(a.spend / a.clicks)} each)` : ''}, ${a.signups} sign-ups`).join('\n');
-      const want = await brain.planAudience({ post: best, employment, stats: memberStats(), past, defaults });
+      const want = await brain.planAudience({ post: best, stats: memberStats(), past, defaults });
       // Only places Badji allows: the planner can narrow his country list, not leave it.
       const countries = (want.countries || []).map((x) => String(x).toUpperCase()).filter((x) => defaults.includes(x));
       audience = await ads.resolveTargeting({ countries: countries.length ? countries : defaults, cities: want.cities || [], languages: want.languages || [], interests: want.interests || [] });
       audience.cities = audience.cities.filter((c) => defaults.some((d) => c.name.endsWith(`, ${d}`)));
-      if (!employment) { audience.age_min = Math.max(18, Math.min(60, Number(want.age_min) || 25)); audience.age_max = Math.max(audience.age_min + 5, Math.min(65, Number(want.age_max) || 55)); }
-      note = [audience.cities.length ? audience.cities.map((c) => c.name).join(', ') : audience.countries.join(', '), employment ? 'Employment ad' : `ages ${audience.age_min} to ${audience.age_max}`,
+      audience.age_min = Math.max(18, Math.min(60, Number(want.age_min) || 25)); audience.age_max = Math.max(audience.age_min + 5, Math.min(65, Number(want.age_max) || 55));
+      note = [audience.cities.length ? audience.cities.map((c) => c.name).join(', ') : audience.countries.join(', '), `ages ${audience.age_min} to ${audience.age_max}`,
         audience.locales.length ? `speaks ${audience.locales.map((l) => l.name).join(' or ')}` : '', audience.interests.length ? `interests: ${audience.interests.map((x) => x.name).join(', ')}` : ''].filter(Boolean).join('; ')
         + (want.reason ? `. Why: ${str(want.reason, 200)}` : '');
     } catch (e) { event('error', `Designing the ad audience: ${e.message}. Using your countries only.`); audience = null; }
     try {
       const ids = await ads.boost({ postId: best.fb_id, name: `Nova: ${String(best.theme || best.image).slice(0, 60)}`, dailyMinor: daily * 100, endTime: ends.toISOString(),
-        countries: defaults, ageMin: 25, ageMax: 55, employment, audience });
+        countries: defaults, ageMin: 25, ageMax: 55, audience });
       if (ids.used && ids.used !== 'precise') note = `Broad: your countries only (${ids.used.replace(/^broad \(|\)$/g, '')})`;
       db.prepare('INSERT INTO social_ads (post_id, campaign_id, adset_id, ad_id, daily, currency, started_at, ends_at, signups_start, targeting, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
         .run(best.id, ids.campaign_id, ids.adset_id, ids.ad_id, daily, get('ads_currency'), iso(), ends.toISOString(), signupsFor(sourceKey(best)), str(note, 1000), iso());
@@ -686,7 +684,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     lessons: db.prepare('SELECT id, summary, slot_advice, by, created_at FROM social_lessons ORDER BY id DESC LIMIT 8').all(),
     library: LIBRARY.map((x) => ({ ...x, url: imageUrl(x.key), thumb: thumbOf(x.key) })), retired: retired(),
     ads: ads ? { budget: adsBudget(), currency: get('ads_currency') || null, spent_month: Number(get('ads_spent_month')) || 0, family_countries: familyCountries().join(', '),
-      aupair_countries: aupairCountries().join(', '), boost_days: BOOST_DAYS,
+      boost_days: BOOST_DAYS,
       boosts: db.prepare('SELECT a.*, p.theme, p.image, p.fb_url FROM social_ads a LEFT JOIN social_posts p ON p.id = a.post_id ORDER BY a.id DESC LIMIT 20').all() } : null,
     events: db.prepare('SELECT kind, body, created_at FROM social_events ORDER BY id DESC LIMIT 25').all(),
   });
@@ -740,7 +738,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
       set('ads_budget', Math.round(n));
       event('ads', `${req.user.name || 'The admin'} set the monthly ad budget to ${money(n)}.`);
     }
-    for (const k of ['ads_family_countries', 'ads_aupair_countries']) {
+    for (const k of ['ads_family_countries']) {
       if (!(k in b)) continue;
       const list = String(b[k] || '').split(/[\s,]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
       if (!list.length || list.some((x) => !/^[A-Z]{2}$/.test(x))) throw bad('Countries are two-letter codes, like SE, DE, ES.');

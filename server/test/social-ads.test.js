@@ -65,8 +65,7 @@ const brain = {
   ai: true,
   async planWeek() { return { posts: [] }; },
   async handleComment() { return { category: 'other', summary: '', action: 'ignore', reply_text: '', reason: '' }; },
-  async planAudience(x) { audiences.push(x); return x.employment ? { countries: ['ES', 'US'], cities: [], languages: ['Spanish (All)'], interests: ['Au pair'], age_min: 18, age_max: 65, reason: 'Spanish au pairs' }
-    : { countries: ['SE'], cities: ['Stockholm, SE', 'Oslo, NO'], languages: [], interests: ['Working parent'], age_min: 30, age_max: 48, reason: 'Parents in Stockholm' }; },
+  async planAudience(x) { audiences.push(x); return { countries: ['SE', 'US'], cities: ['Stockholm, SE', 'Oslo, NO'], languages: [], interests: ['Working parent'], age_min: 30, age_max: 48, reason: 'Parents in Stockholm' }; },
 };
 before(async () => {
   process.env.AUTH_RATE_LIMIT = '1000'; process.env.PUBLIC_URL = 'https://pairmundo.test'; process.env.OUTREACH_OFF = '1';
@@ -93,31 +92,32 @@ const call = async (method, path, body) => {
 test('ads: nothing without a budget; then the best posts are boosted with a designed audience inside the cap, weak ones stopped', async () => {
   assert.deepEqual((await app.socialAgent.runAds()).off, true);
   assert.equal(boosts.length, 0);
-  assert.equal((await call('POST', '/admin/social/settings', { ads_budget: 2000, ads_aupair_countries: 'es br' })).status, 200);
+  assert.equal((await call('POST', '/admin/social/settings', { ads_budget: 2000 })).status, 200);
   assert.equal((await call('POST', '/admin/social/settings', { ads_family_countries: 'Sweden' })).status, 400);
 
   await app.socialAgent.runAds();
   // The best post that's at least a day old: the Stockholm families post, 100 SEK a day (2000 / 20).
   assert.equal(boosts.length, 1);
-  assert.deepEqual([boosts[0].postId, boosts[0].dailyMinor, boosts[0].employment], ['page1_1', 10000, false]);
-  // Its audience stays inside Badji's countries: Oslo is dropped, ages come from the planner.
+  assert.deepEqual([boosts[0].postId, boosts[0].dailyMinor], ['page1_1', 10000]);
+  // Its audience stays inside Badji's countries: the US and Oslo are dropped, ages come from the planner.
   assert.deepEqual(boosts[0].audience.cities.map((c) => c.name), ['Stockholm, SE']);
+  assert.deepEqual(boosts[0].audience.countries, ['SE']);
   assert.deepEqual([boosts[0].audience.age_min, boosts[0].audience.age_max], [30, 48]);
   let s = (await call('GET', '/admin/social')).body.ads;
   assert.equal(s.budget, 2000); assert.equal(s.currency, 'SEK');
   assert.match(s.boosts[0].targeting, /Stockholm, SE; ages 30 to 48; interests: Working parent\. Why: Parents in Stockholm/);
 
-  // Next day: the second post (au pairs) is an Employment ad to the au pair countries Badji allows.
+  // Next day: the au pair post is never boosted (au pairs don't pay), and the newest family post is too new.
   clock = new Date('2026-12-08T09:30:00Z');
   await app.socialAgent.runAds();
-  assert.equal(boosts.length, 2);
-  assert.equal(boosts[1].employment, true);
-  assert.deepEqual(boosts[1].audience.countries, ['ES']);
-  assert.match(audiences[1].past, /Stockholm, SE.*0 clicks/);
-  // Two running: no third, even with posts left.
+  assert.equal(boosts.length, 1);
+  // The day after, the new family post is boosted, and its audience is designed knowing how the first one did.
   clock = new Date('2026-12-09T09:30:00Z');
   await app.socialAgent.runAds();
   assert.equal(boosts.length, 2);
+  assert.equal(boosts[1].postId, 'page1_3');
+  assert.ok(!boosts.some((b) => b.employment));
+  assert.match(audiences[1].past, /Stockholm, SE.*0 clicks/);
 
   // The first got clicks; the second spent a day's budget with none and is stopped.
   results = { c1: { spend: 150, clicks: 60, impressions: 9000, reach: 7000 }, c2: { spend: 110, clicks: 0, impressions: 3000, reach: 2500 } };

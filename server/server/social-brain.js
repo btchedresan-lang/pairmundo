@@ -182,19 +182,19 @@ Pick the photo that best feels like a real, warm moment of family life, childcar
      * Designs who sees a boosted post: places, languages, interests and ages, from what the post says, where members
      * come from, and how earlier audiences did. Meta's rules for Employment ads are part of the brief.
      */
-    async planAudience({ post, employment, stats, past, defaults }) {
-      return ask({ system: `You run PairMundo's paid ads on Facebook and Instagram. You design a precise audience for each boosted post so the money reaches people likely to sign up.\n\n${facts({})}`,
+    async planAudience({ post, stats, past, defaults }) {
+      return ask({ system: `You run PairMundo's paid ads on Facebook and Instagram. You design a precise audience for each boosted post so the money only reaches people likely to become paying customers: host families (parents) who can afford an au pair. Au pairs use PairMundo for free, so never spend on reaching them.\n\n${facts({})}`,
         format: AUDIENCE_SCHEMA, effort: 'medium', maxTokens: 4000, user: `The post (${post.format}, language ${post.lang}, for ${post.audience === 'aupair' ? 'au pairs' : post.audience === 'family' ? 'host families' : 'families and au pairs'}): ${String(post.caption_fb || post.theme || '').slice(0, 800)}
-${employment ? 'This runs as an Employment ad (it recruits au pairs), so Meta does not allow age or gender targeting and cities get at least a 25 km radius. Set age_min 18 and age_max 65.' : 'Families: target the ages of parents with young children (for example 28 to 50).'}
+Target parents of young children who are likely to pay for live-in childcare: the ages of parents with babies to school-age kids (for example 28 to 50), in the cities and well-off areas where our families are, busy dual-career and expat parents, people who travel abroad, and people interested in childcare, nannies or au pairs. Avoid audiences that mostly reach young people, students or would-be au pairs (gap year, study abroad, travel jobs).
 Live numbers: ${stats}
 Earlier boosts and how they did (cost per click and sign-ups; learn from them, keep what worked, try something new when nothing did yet):
 ${past || 'none yet'}
 Default countries if you have no better idea: ${defaults.join(', ')}.
 Answer with:
-- countries: two-letter codes to target (where these people are; for au pairs, the countries au pairs come from that speak the post's language).
-- cities: for family ads, the cities where PairMundo's families are (format "Stockholm, SE"; at most 8); for au pair ads usually none.
+- countries: two-letter codes to target (where these families are).
+- cities: the cities where PairMundo's families are and that can afford an au pair (format "Stockholm, SE"; at most 8).
 - languages: the languages people must speak to read the post, as Meta names them (for example "Swedish", "English (All)", "Spanish (All)", "Portuguese (Brazil)"); empty if anyone in those places can read it.
-- interests: 3 to 8 Facebook interests that fit (for example "Au pair", "Nanny", "Childcare", "Working parent", "Study abroad", "Gap year", "Travel"); they are looked up and ones Meta no longer has are skipped.
+- interests: 3 to 8 Facebook interests of parents who pay for childcare (for example "Nanny", "Childcare", "Au pair", "Working parent", "Parenting", "Expatriate", "Frequent international travel"); they are looked up and ones Meta no longer has are skipped.
 - reason: one line on why this audience.` });
     },
     /** Picks the music for a Reel from what Instagram offers, or none if nothing fits. */
@@ -262,9 +262,8 @@ export const fallbackSocialBrain = {
     }) };
   },
   async pickStock({ candidates }) { return { pick: candidates[0]?.id || '', reason: 'The first result.' }; },
-  async planAudience({ post, employment, defaults }) {
-    return { countries: defaults, cities: [], languages: [], interests: employment ? ['Au pair', 'Study abroad', 'Gap year'] : ['Au pair', 'Childcare', 'Working parent'],
-      age_min: employment ? 18 : 28, age_max: employment ? 65 : 50, reason: `Default audience for ${post.audience} posts.` };
+  async planAudience({ defaults }) {
+    return { countries: defaults, cities: [], languages: [], interests: ['Nanny', 'Childcare', 'Working parent'], age_min: 28, age_max: 50, reason: 'Parents of young children: the default audience.' };
   },
   async pickMusic({ tracks }) { const t = tracks.find((x) => x.trending) || tracks[0]; return { pick: t?.id || '', reason: 'The top trending track.' }; },
   async learn({ playbook, postRows = [] }) {
