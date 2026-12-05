@@ -52,7 +52,8 @@ const STORIES = [['references', 'family', 'References inside each au pair profil
 // Short vertical videos for Reels (public/media/social/reels), no sound.
 const REELS = [
   { key: 'reels/trust-en', lang: 'en', audience: 'family', shows: '22 s: "Would you hand your keys to a stranger?" Then how PairMundo helps you really know your au pair: real references, certificates checked, video calls, the agreement signed together.' },
-  { key: 'reels/grand-au-pair-en', lang: 'en', audience: 'family', shows: '25 s, retro video-game style: "Choose your player", the family and the au pair, "Grand Au Pair, family edition", "14 free days" badge. Fun and playful.' },
+  // Made for the week a big video game launched; dated after that, so it is no longer offered.
+  { key: 'reels/grand-au-pair-en', lang: 'en', audience: 'family', until: '2026-11-30', shows: '25 s, retro video-game style: "Choose your player", the family and the au pair, "Grand Au Pair, family edition", "14 free days" badge. Fun and playful.' },
   { key: 'reels/features-en', lang: 'en', audience: 'family', shows: '14 s slideshow of the safety features: references, certificates, the agreement and video calls.' },
   { key: 'reels/features-sv', lang: 'sv', audience: 'family', shows: '14 s slideshow of the safety features, Swedish text: references, certificates, the agreement and video calls.' },
   { key: 'reels/profiles-en', lang: 'en', audience: 'both', shows: '10 s slideshow of the au pair profile: a profile worth reading, everything already answered, fill in your answers.' },
@@ -60,6 +61,11 @@ const REELS = [
 ].map((x) => ({ format: 'reel', ...x }));
 LIBRARY.push(...STORIES, ...REELS);
 export const LIBRARY_KEYS = LIBRARY.map((x) => x.key);
+/** The media Nova may still plan with: not past its `until` date (topical pieces) and not retired by Badji. */
+export const usableLibrary = ({ now = new Date(), retired = [] } = {}) => {
+  const today = now.toISOString().slice(0, 10);
+  return LIBRARY.filter((x) => !retired.includes(x.key) && (!x.until || today <= x.until));
+};
 /** The file for a library key: Reels are .mp4, everything else .jpg. */
 export const mediaFile = (key) => `${key}.${key.startsWith('reels/') ? 'mp4' : 'jpg'}`;
 
@@ -101,7 +107,7 @@ Private messages (DMs on Messenger or Instagram) follow the same rules, with the
 
 const schema = (properties) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
 const s = { type: 'string' };
-const PLAN_SCHEMA = () => schema({ posts: { type: 'array', items: schema({ slot: s, image: { type: 'string', enum: [...LIBRARY_KEYS, 'stock'] }, lang: { type: 'string', enum: Object.keys(LANGUAGES) },
+const PLAN_SCHEMA = (library) => schema({ posts: { type: 'array', items: schema({ slot: s, image: { type: 'string', enum: [...library.map((x) => x.key), 'stock'] }, lang: { type: 'string', enum: Object.keys(LANGUAGES) },
   stock_query: s, headline: s, subline: s,
   audience: { type: 'string', enum: ['family', 'aupair', 'both'] }, theme: s, caption_facebook: s, caption_instagram: s }) } });
 const PICK_SCHEMA = schema({ pick: s, reason: s });
@@ -127,11 +133,12 @@ export function createSocialBrain({ client } = {}) {
   };
   return {
     ai: true,
-    async planWeek({ slots, recent, stats, sources, notes, trialDays, apps, playbook, languages = ['en', 'sv'], stock = false }) {
+    async planWeek({ slots, recent, stats, sources, notes, trialDays, apps, playbook, languages = ['en', 'sv'], stock = false, library = usableLibrary(), today = new Date().toISOString().slice(0, 10) }) {
       return ask({ system: `You run PairMundo's own Facebook Page and Instagram account: you plan and write the posts. Badji, the co-founder, approves or lets you publish.\n\n${facts({ trialDays, apps })}\n\n${VOICE}`,
-        format: PLAN_SCHEMA(), effort: 'medium', user: `Plan one item for each of these slots (keep each slot's id exactly). Each slot has a format: a feed post, a Reel or a Story, and must use media of that format: ${slots.map((x) => `${x.id} (${x.label}, ${x.format || 'post'})`).join('; ')}.
+        format: PLAN_SCHEMA(library), effort: 'medium', user: `Today is ${today}. Plan one item for each of these slots (keep each slot's id exactly). Each slot has a format: a feed post, a Reel or a Story, and must use media of that format: ${slots.map((x) => `${x.id} (${x.label}, ${x.format || 'post'})`).join('; ')}.
 Media you can use (key, format, language on it, audience, what it shows):
-${LIBRARY.map((x) => `- ${x.key} [${x.format}, ${x.lang}, ${x.audience}]: ${x.shows}`).join('\n')}
+${library.map((x) => `- ${x.key} [${x.format}, ${x.lang}, ${x.audience}]: ${x.shows}`).join('\n')}
+Keep every post current: never refer to a launch, release, event, holiday, deadline, season or trend that is already over by the post's date. Timeless angles are always fine.
 ${stock ? `You can also use a fresh stock photo instead of a library item, for feed posts and Stories (not Reels): set image to "stock", stock_query to 3 to 6 English search words for a natural, warm photo (for example "au pair reading to toddler", "young woman airport backpack", "father kids kitchen breakfast"; real-life moments, diverse people, no text or logos), headline to a short punchy line in the post's language (at most 8 words) and subline to one supporting line in that language (at most 16 words). PairMundo prints the headline and subline on the photo with its logo, so it looks like our other ads. Use stock for at least half of the posts in languages other than English and Swedish (the library pictures only have English or Swedish text on them), and now and then in English and Swedish too, for variety. For library items leave stock_query, headline and subline "".` : 'Leave stock_query, headline and subline "".'}
 Languages to post in this week: ${languages.map((l) => `${l} (${LANGUAGES[l] || l})`).join(', ')}. Who each one reaches:
 ${LANGUAGE_MARKETS}
@@ -202,12 +209,12 @@ const TAGS = { en: '#aupair #aupairlife #hostfamily #childcare #yearabroad', sv:
 /** Rules for when Claude isn't available: safe, and anything that needs judgement goes to Badji. */
 export const fallbackSocialBrain = {
   ai: false,
-  async planWeek({ slots, recent }) {
+  async planWeek({ slots, recent, library = usableLibrary() }) {
     const used = new Set(recent.slice(0, 12).map((r) => r.image));
     const pools = {};
-    for (const f of ['post', 'reel', 'story']) { const all = LIBRARY.filter((x) => x.format === f); pools[f] = [...all.filter((x) => !used.has(x.key)), ...all.filter((x) => used.has(x.key))]; }
+    for (const f of ['post', 'reel', 'story']) { const all = library.filter((x) => x.format === f); pools[f] = [...all.filter((x) => !used.has(x.key)), ...all.filter((x) => used.has(x.key))]; }
     const n = { post: 0, reel: 0, story: 0 };
-    return { posts: slots.map((slot) => {
+    return { posts: slots.filter((slot) => pools[slot.format || 'post'].length).map((slot) => {
       const f = slot.format || 'post'; const pool = pools[f]; const i = n[f]++;
       const pic = pool[i % pool.length];
       if (f === 'story') return { slot: slot.id, image: pic.key, lang: pic.lang, audience: pic.audience, theme: pic.shows, caption_facebook: '', caption_instagram: '', stock_query: '', headline: '', subline: '' };

@@ -3360,6 +3360,7 @@ async function adminOutreach(head, part) {
   render(`${head}${status}${tabs}${{ today, agencies, activity, contacts, settings }[sub]}`);
   const reload = () => adminOutreach(head, part);
   const act = async (fn, ok) => { try { const r = await fn(); if (ok) toast(typeof ok === 'function' ? ok(r) : ok); reload(); } catch (e) { toast(e.message); } };
+  document.querySelectorAll('[data-unretire]').forEach((b) => { b.onclick = () => act(() => api('/admin/social/settings', { method: 'POST', body: { unretire: b.dataset.unretire } }), 'Nova can use it again.'); });
   document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => act(() => api('/admin/outreach/settings', { method: 'POST', body: { mode: b.dataset.mode } }), 'Saved.'); });
   const outSettings = document.getElementById('outSettings');
   if (outSettings) outSettings.onsubmit = (e) => { e.preventDefault(); const f = formData(e.target); act(() => api('/admin/outreach/settings', { method: 'POST', body: { ...f, daily_cap: Number(f.daily_cap) } }), 'Saved.'); };
@@ -3421,7 +3422,7 @@ async function adminSocial(head, part) {
           ${['draft', 'failed'].includes(p.status) ? '<button class="btn sm" data-pact="approve">Approve</button>' : ''}
           <button class="btn ghost sm" data-edit>Edit</button>
           ${s.meta ? '' : '<button class="btn ghost sm" data-byhand>Post by hand</button>'}
-          <button class="btn ghost sm" data-pact="skip">Don't post</button></div>
+          <button class="btn ghost sm" data-pact="skip">Don't post</button>${s.library.some((x) => x.key === p.image) ? `<button class="btn ghost sm" data-pact="retire" title="Drops this post, and Nova won't plan with this ${p.format === 'reel' ? 'video' : 'picture'} again">Don't post, and never use this ${p.format === 'reel' ? 'video' : 'picture'} again</button>` : ''}</div>
         ${s.meta ? '' : `<div data-handrow hidden><div class="row small" style="gap:6px;margin-top:8px;align-items:center"><span class="muted">1.</span>${p.format === 'story' ? '' : '<button class="btn ghost sm" data-copy="fb">Copy Facebook text</button><button class="btn ghost sm" data-copy="ig">Copy Instagram text</button>'}
           <a class="btn ghost sm" href="${esc(p.thumb)}" download>Save ${p.format === 'reel' ? 'video' : 'picture'}</a><span class="muted">2. Post it, then</span><button class="btn ghost sm" data-pact="posted_by_hand">Mark as posted</button></div></div>`}
         <div data-editor hidden style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
@@ -3501,7 +3502,8 @@ async function adminSocial(head, part) {
       <div class="field"><label>Notes for the agent <span class="muted small">· news, offers, what to push this month</span></label><textarea name="notes" rows="3">${esc(s.notes)}</textarea></div>
       <div class="row" style="gap:12px;flex-wrap:wrap"><div class="field" style="flex:2;min-width:220px"><label>Send alerts and the daily summary to</label><input name="notify_email" type="email" value="${esc(s.notify_email)}"></div>
         <div class="field" style="flex:1;min-width:140px"><label>Most replies an hour</label><input name="replies_per_hour" type="number" min="1" max="60" value="${s.replies_per_hour}"></div></div>
-      <button class="btn sm">Save settings</button></form></div>
+      <button class="btn sm">Save settings</button></form>
+      ${s.retired?.length ? `<p class="small" style="margin:14px 0 6px"><strong>Media it won't use again</strong></p><div class="row small" style="gap:6px;flex-wrap:wrap">${s.retired.map((k) => `<span class="row" style="gap:4px;align-items:center">${esc(k.replace(/^(reels|stories)\//, ''))}<button class="btn ghost sm" data-unretire="${esc(k)}">Use again</button></span>`).join('')}</div>` : ''}</div>
     <details class="card"><summary><strong>How it works, and tools</strong></summary>
       <p class="small">Mondays it reviews last week and updates its lessons. Fridays it plans next week: one post per posting time, about two for families to one for au pairs, spread over your languages. With a stock photo key it also finds fresh stock photos, picks the best one by looking at them, and prints the headline on it in the post's language. Each post goes to the Facebook Page and Instagram at its time. Reels and Stories go out at their own times. Comments and DMs are checked every 10 minutes, and you get a summary email after 18:00. Facebook groups can't be posted to by any app, so keep using the daily group pack for those.</p>
       <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost sm" data-job="test">Check the Meta connection</button><button class="btn ghost sm" data-job="digest">Email me the summary now</button><button class="btn ghost sm" data-job="tick">Run now</button></div>
@@ -3531,7 +3533,7 @@ async function adminSocial(head, part) {
     const hb = c.querySelector('[data-byhand]'); if (hb) hb.onclick = () => { const r = c.querySelector('[data-handrow]'); r.hidden = !r.hidden; };
     c.querySelectorAll('[data-pact]').forEach((b) => { b.onclick = () => {
       const body = { action: b.dataset.pact, ...(ed.hidden && b.dataset.pact !== 'save' ? {} : { caption_fb: val('caption_fb'), caption_ig: val('caption_ig'), image: val('image'), planned_for: val('planned_for'), headline: val('headline'), subline: val('subline') }) };
-      act(() => api(`/admin/social/posts/${c.dataset.post}`, { method: 'POST', body }), { approve: 'Approved. It goes out at its time.', publish: 'Posted.', save: 'Saved.', skip: 'Dropped.', posted_by_hand: 'Marked as posted.' }[b.dataset.pact]);
+      act(() => api(`/admin/social/posts/${c.dataset.post}`, { method: 'POST', body }), { approve: 'Approved. It goes out at its time.', publish: 'Posted.', save: 'Saved.', skip: 'Dropped.', retire: 'Dropped. Nova won\'t use it again.', posted_by_hand: 'Marked as posted.' }[b.dataset.pact]);
     }; });
     c.querySelectorAll('[data-copy]').forEach((b) => { b.onclick = async () => {
       const p = byId[c.dataset.post]; const t = b.dataset.copy === 'fb' ? (val('caption_fb') || '').replaceAll('{link}', p.link) : val('caption_ig');

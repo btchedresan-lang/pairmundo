@@ -6,7 +6,7 @@ import { openDb } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { hashPassword } from '../server/auth.js';
 import { parseSlots, homeTime } from '../server/social-agent.js';
-import { fallbackSocialBrain, LIBRARY_KEYS } from '../server/social-brain.js';
+import { fallbackSocialBrain, LIBRARY_KEYS, usableLibrary } from '../server/social-brain.js';
 import { createMeta, MetaError } from '../server/social-meta.js';
 
 // The social agent with a pretend Meta and a pretend Claude, and a clock we move by hand.
@@ -364,4 +364,22 @@ test('a DM Meta refuses (no Advanced Access yet) goes to Badji without pausing t
   assert.equal(m.status, 'held');
   assert.match(m.error, /#10/);
   assert.equal((await call('GET', '/admin/social')).body.mode, 'auto');
+});
+
+test('dated and retired media: past topical pieces drop out, and Badji can retire a picture or video for good', async () => {
+  const keys = (o) => usableLibrary(o).map((x) => x.key);
+  assert.ok(keys({ now: new Date('2026-11-20T12:00:00Z') }).includes('reels/grand-au-pair-en'));
+  assert.ok(!keys({ now: new Date('2026-12-05T12:00:00Z') }).includes('reels/grand-au-pair-en'));
+  assert.ok(!keys({ now: new Date('2026-11-20T12:00:00Z'), retired: ['reels/trust-en'] }).includes('reels/trust-en'));
+  // Without Claude, a format with nothing left to use is simply not planned.
+  const noReels = usableLibrary().filter((x) => x.format !== 'reel');
+  const r = await fallbackSocialBrain.planWeek({ slots: [{ id: 'a', format: 'reel' }, { id: 'b', format: 'post' }], recent: [], library: noReels });
+  assert.deepEqual(r.posts.map((p) => p.slot), ['b']);
+
+  const own = (await call('POST', '/admin/social/posts', { image: 'reels/trust-en', planned_for: '2026-12-27T12:00', caption_fb: 'Keys 🔑 {link}', caption_ig: 'Keys 🔑' })).body;
+  const gone = await call('POST', `/admin/social/posts/${own.id}`, { action: 'retire' });
+  assert.equal(gone.body.status, 'skipped');
+  assert.deepEqual((await call('GET', '/admin/social')).body.retired, ['reels/trust-en']);
+  await call('POST', '/admin/social/settings', { unretire: 'reels/trust-en' });
+  assert.deepEqual((await call('GET', '/admin/social')).body.retired, []);
 });

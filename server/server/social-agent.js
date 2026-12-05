@@ -17,7 +17,7 @@
 // by its time is skipped. Badji switches it to running on its own when he's happy with what it writes. Escalations
 // always wait for him. Without Meta connected it still plans the posts, for Badji to copy and post by hand.
 // Facebook groups stay manual: Meta removed group posting for all apps in April 2024.
-import { LIBRARY, LIBRARY_KEYS, LANGUAGES, mediaFile } from './social-brain.js';
+import { LIBRARY, LIBRARY_KEYS, LANGUAGES, mediaFile, usableLibrary } from './social-brain.js';
 import { composeCreative } from './social-stock.js';
 
 export const SOCIAL_AGENT_NAME = process.env.SOCIAL_AGENT_NAME || 'Nova';
@@ -150,6 +150,9 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
   const imageUrl = (image) => (/^https?:\/\//.test(image) ? image : `${publicBase()}/media/social/${mediaFile(image)}`);
   const formatOf = (image) => libraryItem(image)?.format || (/\.mp4(\?|$)/i.test(image) ? 'reel' : 'post');
   const libraryItem = (key) => LIBRARY.find((x) => x.key === key) || null;
+  /** Library media Badji said not to use again ("Don't use this again" on a post). */
+  const retired = () => { try { return JSON.parse(get('retired_media') || '[]'); } catch { return []; } };
+  const usable = () => usableLibrary({ now: new Date(now()), retired: retired() });
   const trackedLink = (id) => `${publicBase()}/?src=social-fb-${id}`;
   const fill = (caption, id) => String(caption || '').replaceAll('{link}', trackedLink(id));
   const post = (id) => db.prepare('SELECT * FROM social_posts WHERE id = ?').get(id);
@@ -203,14 +206,15 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     const recent = db.prepare("SELECT planned_for, image, theme FROM social_posts WHERE status <> 'skipped' ORDER BY planned_for DESC LIMIT 12").all()
       .map((r) => ({ date: r.planned_for.slice(0, 10), image: r.image, theme: r.theme || '' }));
     const r = await brain.planWeek({ slots, recent, stats: memberStats(), sources: sources(), notes: notes(), trialDays: trialDays(), apps: appsLine(), playbook: playbook(),
-      languages: languages(), stock: stockOn() });
+      languages: languages(), stock: stockOn(), library: usable(), today: ymd() });
+    const ok = new Set(usable().map((x) => x.key));
     let added = 0;
     for (const p of r?.posts || []) {
       const slot = slots.find((x) => x.id === p.slot);
       // The media must exist and be of the slot's format (or a stock photo for a post or Story); feed posts and Reels
       // need both captions, Stories none.
       const isStock = p.image === 'stock' && stockOn() && slot?.format !== 'reel' && p.stock_query && p.headline;
-      if (!slot || (!isStock && libraryItem(p.image)?.format !== slot.format)) continue;
+      if (!slot || (!isStock && (!ok.has(p.image) || libraryItem(p.image)?.format !== slot.format))) continue;
       if (slot.format !== 'story' && (!p.caption_facebook || !p.caption_instagram)) continue;
       if (db.prepare("SELECT 1 FROM social_posts WHERE planned_for = ? AND format = ? AND status <> 'skipped'").get(slot.at, slot.format)) continue;
       const fb = slot.format === 'story' ? '' : p.caption_facebook.slice(0, 5000); const ig = slot.format === 'story' ? '' : p.caption_instagram.slice(0, 2200);
@@ -490,12 +494,13 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     comments_recent: db.prepare("SELECT * FROM social_comments WHERE status IN ('sent', 'hidden', 'ignored', 'skipped') AND reason IS NOT 'From before the agent started' ORDER BY id DESC LIMIT 40").all(),
     playbook: playbook(),
     lessons: db.prepare('SELECT id, summary, slot_advice, by, created_at FROM social_lessons ORDER BY id DESC LIMIT 8').all(),
-    library: LIBRARY.map((x) => ({ ...x, url: imageUrl(x.key), thumb: thumbOf(x.key) })),
+    library: LIBRARY.map((x) => ({ ...x, url: imageUrl(x.key), thumb: thumbOf(x.key) })), retired: retired(),
     events: db.prepare('SELECT kind, body, created_at FROM social_events ORDER BY id DESC LIMIT 25').all(),
   });
   api.get('/admin/social', admin, wrap(() => status()));
   api.post('/admin/social/settings', admin, wrap((req) => {
     const b = req.body || {};
+    if (typeof b.unretire === 'string') set('retired_media', JSON.stringify(retired().filter((k) => k !== b.unretire)));
     if (b.mode === 'resume') resume(req.user.name || 'the admin');
     else if ('mode' in b) {
       if (!['approval', 'auto', 'paused'].includes(b.mode)) throw bad('Mode is approval, auto or paused.');
@@ -582,13 +587,19 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     if (b.planned_for) fields.planned_for = readWhen(b.planned_for);
     const keys = Object.keys(fields);
     if (keys.length) db.prepare(`UPDATE social_posts SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => fields[k]), p.id);
-    if (action === 'skip') db.prepare("UPDATE social_posts SET status = 'skipped', reason = 'Skipped by the admin' WHERE id = ?").run(p.id);
+    if (action === 'skip' || action === 'retire') {
+      db.prepare("UPDATE social_posts SET status = 'skipped', reason = ? WHERE id = ?").run(action === 'retire' ? 'Skipped, and its media retired, by the admin' : 'Skipped by the admin', p.id);
+      if (action === 'retire' && libraryItem(p.image) && !retired().includes(p.image)) {
+        set('retired_media', JSON.stringify([...retired(), p.image]));
+        event('plan', `${req.user?.name || 'The admin'} retired ${p.image}: Nova won't use it again.`);
+      }
+    }
     else if (action === 'approve') db.prepare("UPDATE social_posts SET status = 'queued', error = NULL WHERE id = ?").run(p.id);
     else if (action === 'publish') {
       if (!meta) throw bad('Meta is not connected yet, so post it by hand and press "I posted it".');
       db.prepare("UPDATE social_posts SET status = 'queued', planned_for = ?, error = NULL WHERE id = ?").run(iso(), p.id);
       await publish(post(p.id));
-    } else if (action !== 'save') throw bad('Choose approve, publish, save or skip.');
+    } else if (!['save', 'skip', 'retire'].includes(action)) throw bad('Choose approve, publish, save or skip.');
     return postView(post(p.id));
   }));
   api.post('/admin/social/comments/:id', admin, wrap(async (req) => {
