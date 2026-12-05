@@ -1,0 +1,546 @@
+// The social agent: it runs PairMundo's own Facebook Page and Instagram account, so Badji only steps in for the
+// comments that need a person.
+//
+//   Planning (Fridays)      next week's posts, one per posting slot: a picture from the library, captions for
+//                           Facebook (with a tracked link) and Instagram (link in bio, hashtags), in English or Swedish
+//   Publishing              each post at its slot, on the Page and on Instagram, through Meta's Graph API
+//   Comments (every 10 min) new comments on both, sorted and answered in the commenter's language; spam is hidden;
+//                           complaints, safety, legal, press, partners and anything unclear wait for Badji
+//   Self-review (Mondays)   likes, comments, shares and sign-ups per post, plus every edit Badji made to its drafts,
+//                           go to Claude, which rewrites the playbook it follows from then on; Badji gets the lessons
+//   Daily summary           one email to Badji after 18:00 with what was posted and answered, and what waits for him
+//
+// It starts in approval mode: posts and replies wait in Admin > Social agent for a tap, and a post that isn't approved
+// by its time is skipped. Badji switches it to running on its own when he's happy with what it writes. Escalations
+// always wait for him. Without Meta connected it still plans the posts, for Badji to copy and post by hand.
+// Facebook groups stay manual: Meta removed group posting for all apps in April 2024.
+import { LIBRARY, LIBRARY_KEYS } from './social-brain.js';
+
+export const SOCIAL_AGENT_NAME = process.env.SOCIAL_AGENT_NAME || 'Mundi Social';
+const HOME_TZ = 'Europe/Stockholm';
+export const DEFAULT_SLOTS = 'Tue 19:30, Thu 19:30, Sun 11:00';
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+/** A post more than this late (the server was down) is skipped rather than posted at an odd hour. */
+const LATE_MS = 6 * 3600 * 1000;
+const COMMENTS_EVERY_MS = 10 * 60 * 1000;
+export const MAX_REPLIES_HOUR = 30;
+export const MAX_REPLIES_PERSON_DAY = 3;
+
+export function ensureSocialSchema(db) {
+  db.exec(`
+CREATE TABLE IF NOT EXISTS social_settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS social_posts (
+  id INTEGER PRIMARY KEY,
+  planned_for TEXT NOT NULL,             -- ISO time (UTC) it goes out
+  lang TEXT, audience TEXT, theme TEXT,
+  image TEXT NOT NULL,                   -- a library key, or an https URL
+  caption_fb TEXT, caption_ig TEXT,
+  status TEXT NOT NULL DEFAULT 'draft',  -- draft | queued | published | partial | failed | skipped
+  fb_id TEXT, fb_url TEXT, ig_id TEXT, ig_url TEXT,
+  error TEXT, reason TEXT, origin TEXT NOT NULL DEFAULT 'agent', -- agent | admin
+  published_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE INDEX IF NOT EXISTS social_posts_when ON social_posts(status, planned_for);
+CREATE TABLE IF NOT EXISTS social_comments (
+  id INTEGER PRIMARY KEY,
+  platform TEXT NOT NULL,                -- facebook | instagram
+  external_id TEXT NOT NULL UNIQUE,
+  post_external_id TEXT, post_text TEXT, post_url TEXT, parent_id TEXT,
+  author TEXT, author_id TEXT, text TEXT, commented_at TEXT,
+  category TEXT, summary TEXT, reason TEXT,
+  action TEXT,                           -- reply | hide | escalate | ignore
+  reply_text TEXT,
+  status TEXT NOT NULL,                  -- draft | queued | held | sent | hidden | ignored | skipped | failed
+  send_after TEXT, reply_id TEXT, error TEXT, done_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE INDEX IF NOT EXISTS social_comments_status ON social_comments(status);
+-- The playbook: the lessons the agent follows, rewritten by its weekly self-review (or by Badji). Newest row wins.
+CREATE TABLE IF NOT EXISTS social_lessons (id INTEGER PRIMARY KEY, playbook TEXT NOT NULL, summary TEXT, slot_advice TEXT, by TEXT NOT NULL DEFAULT 'agent', created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS social_events (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+`);
+  // What the agent first wrote, to learn from Badji's edits; and how each post did.
+  const add = (table, col, type = 'TEXT') => { if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`); };
+  add('social_posts', 'caption_fb_orig'); add('social_posts', 'caption_ig_orig'); add('social_posts', 'image_orig'); add('social_posts', 'metrics'); add('social_posts', 'metrics_at');
+  add('social_comments', 'reply_orig');
+}
+
+/** "Tue 19:30, Sun 11:00" → [{ dow: 2, h: 19, m: 30 }, …]; throws on anything it can't read. */
+export function parseSlots(text) {
+  const out = String(text || '').split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean).map((x) => {
+    const m = x.match(/^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+(\d{1,2})[:.](\d{2})$/i);
+    if (!m || Number(m[2]) > 23 || Number(m[3]) > 59) throw new Error(`Can't read "${x}". Write slots like "Tue 19:30, Sun 11:00".`);
+    return { dow: DAYS.findIndex((d) => d.toLowerCase() === m[1].slice(0, 3).toLowerCase()), h: Number(m[2]), m: Number(m[3]) };
+  });
+  if (out.length > 21) throw new Error('At most 21 slots a week (3 a day).');
+  return out;
+}
+
+/** Minutes the time zone is ahead of UTC at that moment. */
+const tzOffset = (ms, tz) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    .formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return (Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - ms) / 60000;
+};
+/** A wall-clock time in Stockholm ("2026-12-08", 19, 30) → a Date. */
+export const homeTime = (ymd, h, m, tz = HOME_TZ) => {
+  const [y, mo, d] = ymd.split('-').map(Number);
+  const guess = Date.UTC(y, mo - 1, d, h, m);
+  let t = guess - tzOffset(guess, tz) * 60000;
+  t = guess - tzOffset(t, tz) * 60000;
+  return new Date(t);
+};
+
+export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, meta, brain, now = () => new Date(),
+  memberStats = () => '', trialDays = () => 0, appsLine = () => 'the web at pairmundo.com' }) {
+  ensureSocialSchema(db);
+  const bad = (m) => new HttpError(400, m);
+  const notFound = () => new HttpError(404, 'Not found.');
+  const admin = requireRole('admin');
+  const iso = (d = now()) => d.toISOString();
+  const ymd = (d = now()) => new Intl.DateTimeFormat('en-CA', { timeZone: HOME_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  const localHour = () => Number(new Intl.DateTimeFormat('en-GB', { timeZone: HOME_TZ, hour: '2-digit', hourCycle: 'h23' }).format(now()));
+  const weekdayHome = () => new Intl.DateTimeFormat('en-GB', { timeZone: HOME_TZ, weekday: 'short' }).format(now());
+  const label = (d) => new Intl.DateTimeFormat('en-GB', { timeZone: HOME_TZ, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
+
+  // ---------- settings ----------
+  const get = (k, def = null) => db.prepare('SELECT value FROM social_settings WHERE key = ?').get(k)?.value ?? def;
+  const set = (k, v) => db.prepare('INSERT INTO social_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v == null ? null : String(v));
+  const event = (kind, body) => db.prepare('INSERT INTO social_events (kind, body) VALUES (?, ?)').run(kind, body);
+  const mode = () => get('mode', 'approval'); // approval | auto | paused
+  const slotsText = () => get('slots') || DEFAULT_SLOTS;
+  const notes = () => get('notes') || '';
+  /** The lessons the agent follows now, one per line. */
+  const playbook = () => db.prepare('SELECT playbook FROM social_lessons ORDER BY id DESC LIMIT 1').get()?.playbook || '';
+  const notifyTo = () => get('notify_email') || process.env.SOCIAL_NOTIFY_EMAIL || process.env.OUTREACH_NOTIFY_EMAIL || process.env.PARTNERS_REPLY_TO || 'badji@pairmundo.com';
+  const tellBadji = (subject, text) => Promise.resolve(mailer({ to: notifyTo(), subject: `[${SOCIAL_AGENT_NAME}] ${subject}`, text: `${text}\n\nOpen ${SOCIAL_AGENT_NAME}: ${publicBase()}/#/admin/social` }))
+    .catch((e) => console.error('Social agent notice failed:', e.message));
+  const pause = (why) => {
+    if (mode() === 'paused') return;
+    set('mode_before_pause', mode()); set('mode', 'paused'); set('paused_reason', why);
+    event('paused', why);
+    tellBadji('Paused', `${SOCIAL_AGENT_NAME} paused itself.\n\n${why}\n\nWhen it's fixed, press Resume in Admin.`);
+  };
+  const resume = (by) => {
+    set('mode', get('mode_before_pause') || 'approval'); set('paused_reason', null);
+    db.prepare("UPDATE social_comments SET status = 'queued', error = NULL WHERE status = 'failed' AND action IN ('reply', 'hide')").run();
+    event('mode', `Resumed by ${by}.`);
+  };
+  const failed = (e, what) => {
+    if (e?.auth) pause(`Meta refused ${what}: ${e.message}. The Page token has probably expired or lost a permission: make a new one and update META_PAGE_TOKEN on Render.`);
+  };
+
+  // ---------- posts ----------
+  const imageUrl = (image) => (/^https:\/\//.test(image) ? image : `${publicBase()}/media/social/${image}.jpg`);
+  const libraryItem = (key) => LIBRARY.find((x) => x.key === key) || null;
+  const trackedLink = (id) => `${publicBase()}/?src=social-fb-${id}`;
+  const fill = (caption, id) => String(caption || '').replaceAll('{link}', trackedLink(id));
+  const post = (id) => db.prepare('SELECT * FROM social_posts WHERE id = ?').get(id);
+  const sourceKey = (p) => `social-fb-${p.id}`;
+  const signupsFor = (src) => db.prepare('SELECT (SELECT COUNT(*) FROM users WHERE source = ?) + (SELECT COUNT(*) FROM waitlist WHERE source = ?) n').get(src, src).n;
+
+  /** The free posting slots from now to `days` ahead, at least 2 hours out so there's time to approve them. */
+  const freeSlots = (days = 9) => {
+    const slots = parseSlots(slotsText());
+    const taken = new Set(db.prepare("SELECT planned_for FROM social_posts WHERE status <> 'skipped'").all().map((r) => r.planned_for));
+    const out = [];
+    for (let i = 0; i < days; i++) {
+      const d = new Date(now().getTime() + i * 86400000);
+      const day = ymd(d);
+      const dow = DAYS.indexOf(new Intl.DateTimeFormat('en-GB', { timeZone: HOME_TZ, weekday: 'short' }).format(d));
+      for (const s of slots.filter((x) => x.dow === dow)) {
+        const at = homeTime(day, s.h, s.m);
+        if (at.getTime() < now().getTime() + 2 * 3600 * 1000 || taken.has(at.toISOString())) continue;
+        out.push({ id: at.toISOString(), label: label(at) });
+      }
+    }
+    return out;
+  };
+  const sources = () => db.prepare("SELECT * FROM social_posts WHERE status IN ('published', 'partial') ORDER BY planned_for DESC LIMIT 20").all()
+    .map((p) => `${p.image} (${p.audience}, ${p.lang}) "${p.theme}": ${signupsFor(sourceKey(p))} sign-ups`).join('; ');
+
+  /** Writes posts for the free slots ahead. In approval mode they wait for Badji; on auto they're queued. */
+  const plan = async (days = 9) => {
+    const slots = freeSlots(days);
+    if (!slots.length) return { added: 0 };
+    const recent = db.prepare("SELECT planned_for, image, theme FROM social_posts WHERE status <> 'skipped' ORDER BY planned_for DESC LIMIT 12").all()
+      .map((r) => ({ date: r.planned_for.slice(0, 10), image: r.image, theme: r.theme || '' }));
+    const r = await brain.planWeek({ slots, recent, stats: memberStats(), sources: sources(), notes: notes(), trialDays: trialDays(), apps: appsLine(), playbook: playbook() });
+    let added = 0;
+    for (const p of r?.posts || []) {
+      const slot = slots.find((x) => x.id === p.slot);
+      if (!slot || !LIBRARY_KEYS.includes(p.image) || !p.caption_facebook || !p.caption_instagram) continue;
+      if (db.prepare("SELECT 1 FROM social_posts WHERE planned_for = ? AND status <> 'skipped'").get(slot.id)) continue;
+      const fb = p.caption_facebook.slice(0, 5000); const ig = p.caption_instagram.slice(0, 2200);
+      db.prepare('INSERT INTO social_posts (planned_for, lang, audience, theme, image, caption_fb, caption_ig, status, caption_fb_orig, caption_ig_orig, image_orig) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+        .run(slot.id, p.lang, p.audience, str(p.theme, 200), p.image, fb, ig, mode() === 'auto' ? 'queued' : 'draft', fb, ig, p.image);
+      added++;
+    }
+    if (added) event('plan', `Planned ${added} post${added === 1 ? '' : 's'}${mode() === 'auto' ? '' : ', waiting for your OK'}.`);
+    return { added };
+  };
+
+  const publish = async (p) => {
+    const platforms = [['facebook', true], ['instagram', !!meta.igUserId]].filter(([, on]) => on).map(([k]) => k);
+    const done = {}; const errors = [];
+    for (const pl of platforms) {
+      if (pl === 'facebook' && p.fb_id) continue;
+      if (pl === 'instagram' && p.ig_id) continue;
+      try {
+        const r = pl === 'facebook' ? await meta.publishFacebook({ caption: fill(p.caption_fb, p.id), imageUrl: imageUrl(p.image) })
+          : await meta.publishInstagram({ caption: fill(p.caption_ig, p.id), imageUrl: imageUrl(p.image) });
+        Object.assign(done, pl === 'facebook' ? { fb_id: r.id, fb_url: r.url } : { ig_id: r.id, ig_url: r.url });
+      } catch (e) { errors.push(`${pl}: ${e.message}`); failed(e, `the ${pl} post`); }
+    }
+    const fresh = { ...p, ...done };
+    const ok = [fresh.fb_id, meta.igUserId ? fresh.ig_id : 'n/a'].filter(Boolean).length;
+    const status = errors.length === 0 ? 'published' : ok ? 'partial' : 'failed';
+    db.prepare('UPDATE social_posts SET status = ?, fb_id = ?, fb_url = ?, ig_id = ?, ig_url = ?, error = ?, published_at = ? WHERE id = ?')
+      .run(status, fresh.fb_id || null, fresh.fb_url || null, fresh.ig_id || null, fresh.ig_url || null, errors.join('; ') || null, status === 'failed' ? null : iso(), p.id);
+    event(status === 'published' ? 'post' : 'error', status === 'published' ? `Posted "${p.theme || p.image}".` : `Post "${p.theme || p.image}" ${status}: ${errors.join('; ')}`);
+    if (status !== 'published' && mode() !== 'paused') tellBadji(`A post ${status === 'partial' ? 'only partly went out' : 'failed'}`, `"${p.theme || p.image}" at ${label(new Date(p.planned_for))}:\n${errors.join('\n')}`);
+    return status;
+  };
+
+  /** Posts whose time has come: published (queued), or skipped (drafts nobody approved, or far too late). */
+  const postDue = async () => {
+    const t = iso();
+    for (const p of db.prepare("SELECT * FROM social_posts WHERE status = 'draft' AND planned_for <= ?").all(t)) {
+      db.prepare("UPDATE social_posts SET status = 'skipped', reason = 'Not approved before its time' WHERE id = ?").run(p.id);
+      event('skip', `Skipped "${p.theme || p.image}": it wasn't approved before ${label(new Date(p.planned_for))}.`);
+    }
+    if (!meta || mode() === 'paused') return;
+    for (const p of db.prepare("SELECT * FROM social_posts WHERE status = 'queued' AND planned_for <= ? ORDER BY planned_for").all(t)) {
+      if (now().getTime() - Date.parse(p.planned_for) > LATE_MS) {
+        db.prepare("UPDATE social_posts SET status = 'skipped', reason = 'Missed its time by more than 6 hours' WHERE id = ?").run(p.id);
+        continue;
+      }
+      await publish(p);
+      if (mode() === 'paused') return;
+    }
+  };
+
+  // ---------- comments ----------
+  const comment = (id) => db.prepare('SELECT * FROM social_comments WHERE id = ?').get(id);
+  const replyDelay = () => Number(process.env.SOCIAL_REPLY_DELAY_MS ?? 3 * 60000);
+  const threadOf = (c) => {
+    const root = c.parent_id || c.external_id;
+    return db.prepare('SELECT * FROM social_comments WHERE (external_id = ? OR parent_id = ?) AND id <> ? ORDER BY commented_at, id').all(root, root, c.id ?? -1)
+      .map((x) => `${x.author}: ${x.text}${x.status === 'sent' && x.reply_text ? `\nPairMundo: ${x.reply_text}` : ''}`).join('\n').slice(-4000);
+  };
+  const repliesSince = (ms) => db.prepare("SELECT COUNT(*) n FROM social_comments WHERE status = 'sent' AND done_at >= ?").get(new Date(now().getTime() - ms).toISOString()).n;
+  const repliesToPersonToday = (c) => db.prepare("SELECT COUNT(*) n FROM social_comments WHERE status IN ('sent', 'queued') AND platform = ? AND author_id = ? AND created_at >= datetime('now', '-1 day')").get(c.platform, c.author_id).n;
+
+  const pollComments = async () => {
+    if (!meta) return { added: 0 };
+    let list = [];
+    for (const [pl, fn] of [['facebook', () => meta.facebookComments()], ['instagram', () => meta.instagramComments()]]) {
+      try { list = list.concat(await fn()); } catch (e) { event('error', `Reading ${pl} comments: ${e.message}`); failed(e, `reading ${pl} comments`); }
+    }
+    // The first time, everything already there is history: the agent only answers what comes after it started.
+    const first = !get('comments_from');
+    if (first) set('comments_from', iso());
+    const from = get('comments_from');
+    const fresh = list.filter((c) => !db.prepare('SELECT 1 FROM social_comments WHERE external_id = ?').get(c.id))
+      .sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    let added = 0; const held = [];
+    for (const c of fresh) {
+      const row = { platform: c.platform, external_id: c.id, post_external_id: c.post_id, post_text: String(c.post_text || '').slice(0, 2000), post_url: c.post_url, parent_id: c.parent_id,
+        author: str(c.author, 120), author_id: c.author_id, text: String(c.text || '').slice(0, 4000), commented_at: c.at };
+      const insert = (f) => db.prepare(`INSERT INTO social_comments (${Object.keys(f).join(', ')}) VALUES (${Object.keys(f).map(() => '?').join(', ')})`).run(...Object.values(f)).lastInsertRowid;
+      if (first || (c.at && Date.parse(c.at) < Date.parse(from))) { insert({ ...row, status: 'ignored', reason: 'From before the agent started' }); continue; }
+      let d;
+      try { d = await brain.handleComment({ comment: row, post: row.post_text, earlier: threadOf(row), trialDays: trialDays(), apps: appsLine(), notes: notes(), playbook: playbook() }); }
+      catch (e) { d = { category: 'other', summary: row.text.slice(0, 120), action: 'escalate', reply_text: '', reason: `Couldn't decide: ${e.message}` }; }
+      let { action } = d;
+      let reason = d.reason || '';
+      if (action === 'reply' && !String(d.reply_text || '').trim()) { action = 'escalate'; reason = 'No reply was written.'; }
+      if (action === 'reply' && c.author_id && repliesToPersonToday(row) >= MAX_REPLIES_PERSON_DAY) { action = 'escalate'; reason = `Already answered this person ${MAX_REPLIES_PERSON_DAY} times today.`; }
+      const status = action === 'ignore' ? 'ignored' : action === 'escalate' ? 'held' : mode() === 'auto' ? 'queued' : 'draft';
+      const id = insert({ ...row, category: d.category, summary: str(d.summary, 300), reason: str(reason, 300), action, reply_text: String(d.reply_text || '').slice(0, 2000), reply_orig: String(d.reply_text || '').slice(0, 2000), status,
+        send_after: status === 'queued' ? new Date(now().getTime() + replyDelay()).toISOString() : null });
+      added++;
+      if (status === 'held') held.push(comment(id));
+    }
+    if (held.length) {
+      tellBadji(`${held.length} comment${held.length === 1 ? '' : 's'} need${held.length === 1 ? 's' : ''} you`, held.map((h) => `${h.platform === 'instagram' ? 'Instagram' : 'Facebook'}, ${h.author}: "${h.text}"\nWhy it's yours: ${h.reason || h.category}${h.reply_text ? `\nSuggested reply: ${h.reply_text}` : ''}${h.post_url ? `\n${h.post_url}` : ''}`).join('\n\n'));
+    }
+    if (added) event('comments', `${added} new comment${added === 1 ? '' : 's'}${held.length ? `, ${held.length} for you` : ''}.`);
+    return { added };
+  };
+
+  const act = async (c) => {
+    try {
+      if (c.action === 'hide') {
+        await meta.hide(c.platform, c.external_id);
+        db.prepare("UPDATE social_comments SET status = 'hidden', done_at = ?, error = NULL WHERE id = ?").run(iso(), c.id);
+      } else {
+        const r = await meta.reply(c.platform, c.parent_id || c.external_id, c.reply_text);
+        db.prepare("UPDATE social_comments SET status = 'sent', reply_id = ?, done_at = ?, error = NULL WHERE id = ?").run(r.id || null, iso(), c.id);
+      }
+      return true;
+    } catch (e) {
+      db.prepare("UPDATE social_comments SET status = 'failed', error = ? WHERE id = ?").run(String(e.message).slice(0, 500), c.id);
+      failed(e, c.action === 'hide' ? 'hiding a comment' : 'a comment reply');
+      return false;
+    }
+  };
+  const replyDue = async () => {
+    if (!meta || mode() === 'paused') return;
+    const cap = Number(get('replies_per_hour')) || MAX_REPLIES_HOUR;
+    for (const c of db.prepare("SELECT * FROM social_comments WHERE status = 'queued' AND (send_after IS NULL OR send_after <= ?) ORDER BY id").all(iso())) {
+      if (c.action === 'reply' && repliesSince(3600 * 1000) >= cap) break;
+      await act(c);
+      if (mode() === 'paused') return;
+    }
+  };
+
+  // ---------- self-improvement ----------
+  /** Likes, comments and shares for posts of the last 6 weeks, refreshed at most twice a day. */
+  const refreshMetrics = async () => {
+    if (!meta) return 0;
+    let n = 0;
+    const rows = db.prepare(`SELECT * FROM social_posts WHERE status IN ('published', 'partial') AND published_at >= ? AND (metrics_at IS NULL OR metrics_at < ?)`)
+      .all(new Date(now().getTime() - 42 * 86400000).toISOString(), new Date(now().getTime() - 12 * 3600000).toISOString());
+    for (const p of rows) {
+      const m = {};
+      for (const [pl, id] of [['facebook', p.fb_id], ['instagram', p.ig_id]]) {
+        if (!id) continue;
+        try { m[pl] = await meta.postMetrics(pl, id); } catch (e) { failed(e, 'post results'); }
+      }
+      db.prepare('UPDATE social_posts SET metrics = ?, metrics_at = ? WHERE id = ?').run(JSON.stringify(m), iso(), p.id);
+      n++;
+    }
+    return n;
+  };
+  const metricsOf = (p) => { try { return JSON.parse(p.metrics || '{}') || {}; } catch { return {}; } };
+  const score = (m) => ['facebook', 'instagram'].reduce((t, k) => t + (m[k] ? m[k].likes + 2 * m[k].comments + 3 * m[k].shares : 0), 0);
+  const clip = (x, n = 400) => String(x || '').replace(/\s+/g, ' ').slice(0, n);
+  /**
+   * The weekly self-review (Mondays): post results, sign-ups per post and Badji's edits go to Claude, which rewrites
+   * the playbook the agent follows when it writes posts and answers comments. Badji gets what it learned by email.
+   */
+  const learn = async () => {
+    await refreshMetrics();
+    const since = new Date(now().getTime() - 42 * 86400000).toISOString();
+    const rows = db.prepare("SELECT * FROM social_posts WHERE status IN ('published', 'partial') AND planned_for >= ? ORDER BY planned_for").all(since);
+    const postRows = rows.map((p) => ({ ...p, m: metricsOf(p), signups: signupsFor(sourceKey(p)) })).map((p) => ({ ...p, score: score(p.m) }));
+    const posts = postRows.map((p) => `- ${label(new Date(p.planned_for))}, ${p.image} (${p.audience}, ${p.lang}) "${p.theme}": ${['facebook', 'instagram'].map((k) => (p.m[k] ? `${k} ${p.m[k].likes} likes, ${p.m[k].comments} comments, ${p.m[k].shares} shares` : null)).filter(Boolean).join('; ') || 'no results yet'}; ${p.signups} sign-ups. Caption: ${clip(p.caption_fb, 300)}`).join('\n');
+    const edits = [
+      ...db.prepare("SELECT * FROM social_posts WHERE created_at >= datetime('now', '-8 days') AND origin = 'agent' AND status <> 'draft'").all()
+        .filter((p) => p.caption_fb_orig && (p.caption_fb !== p.caption_fb_orig || p.caption_ig !== p.caption_ig_orig || p.image !== p.image_orig || p.reason === 'Skipped by the admin'))
+        .map((p) => (p.reason === 'Skipped by the admin' ? `- Post rejected: "${clip(p.caption_fb_orig, 300)}" (picture ${p.image_orig})`
+          : `- Post edited.${p.image !== p.image_orig ? ` Picture ${p.image_orig} → ${p.image}.` : ''}${p.caption_fb !== p.caption_fb_orig ? ` Facebook before: "${clip(p.caption_fb_orig)}" after: "${clip(p.caption_fb)}"` : ''}${p.caption_ig !== p.caption_ig_orig ? ` Instagram before: "${clip(p.caption_ig_orig)}" after: "${clip(p.caption_ig)}"` : ''}`)),
+      ...db.prepare("SELECT * FROM social_posts WHERE created_at >= datetime('now', '-8 days') AND origin = 'admin'").all().map((p) => `- Badji wrote his own post: "${clip(p.caption_fb, 300)}"`),
+      ...db.prepare("SELECT * FROM social_comments WHERE created_at >= datetime('now', '-8 days') AND reply_orig IS NOT NULL AND reply_orig <> '' AND ((status = 'sent' AND reply_text <> reply_orig) OR reason IN ('Skipped by the admin', 'Answered by Badji'))").all()
+        .map((c) => (c.status === 'sent' ? `- Reply edited. Comment: "${clip(c.text, 200)}" Yours: "${clip(c.reply_orig, 250)}" His: "${clip(c.reply_text, 250)}"` : `- Reply not used (${c.reason}). Comment: "${clip(c.text, 200)}" Yours: "${clip(c.reply_orig, 250)}"`)),
+    ].join('\n');
+    const cs = Object.fromEntries(db.prepare("SELECT category, COUNT(*) n FROM social_comments WHERE created_at >= datetime('now', '-28 days') AND category IS NOT NULL GROUP BY category").all().map((r) => [r.category, r.n]));
+    const comments = Object.entries(cs).map(([k, v]) => `${v} ${k}`).join(', ') || 'none';
+    if (!postRows.length && !edits) { event('learn', 'Weekly review: nothing to learn from yet.'); return { skipped: true }; }
+    const r = await brain.learn({ playbook: playbook(), posts, edits, comments, slots: slotsText(), notes: notes(), postRows });
+    const lines = (r?.playbook || []).map((x) => String(x).trim().replace(/^[-•*]\s*/, '')).filter(Boolean).slice(0, 15);
+    if (!lines.length) return { skipped: true };
+    db.prepare("INSERT INTO social_lessons (playbook, summary, slot_advice, by) VALUES (?, ?, ?, 'agent')").run(lines.map((x) => `- ${x}`).join('\n'), str(r.summary, 3000), str(r.slot_advice, 500) || null);
+    event('learn', 'Weekly review done: the playbook is updated.');
+    tellBadji('What I learned this week', `Hi Badji,\n\n${r.summary}${r.slot_advice ? `\n\nPosting times: ${r.slot_advice}` : ''}\n\nMy playbook now:\n${lines.map((x) => `- ${x}`).join('\n')}\n\nYou can change it in Admin > Social agent > Settings.`);
+    return { playbook: lines, summary: r.summary };
+  };
+
+  // ---------- daily summary ----------
+  const digest = async () => {
+    const since = new Date(now().getTime() - 86400000).toISOString();
+    const posted = db.prepare("SELECT * FROM social_posts WHERE status IN ('published', 'partial') AND published_at >= ?").all(since);
+    const answered = db.prepare("SELECT COUNT(*) n FROM social_comments WHERE status = 'sent' AND done_at >= ?").get(since).n;
+    const hidden = db.prepare("SELECT COUNT(*) n FROM social_comments WHERE status = 'hidden' AND done_at >= ?").get(since).n;
+    const skipped = db.prepare("SELECT * FROM social_posts WHERE status = 'skipped' AND reason = 'Not approved before its time' AND planned_for >= ?").all(since);
+    const w = waiting();
+    if (!posted.length && !answered && !hidden && !skipped.length && !w.total) return 'Nothing to report.';
+    const lines = [
+      posted.length ? `Posted: ${posted.map((p) => `"${p.theme || p.image}"${p.fb_url ? ` ${p.fb_url}` : ''}`).join('; ')}` : 'Nothing posted today.',
+      `Comments: ${answered} answered, ${hidden} hidden as spam.`,
+      skipped.length ? `Skipped because nobody approved them in time: ${skipped.map((p) => `"${p.theme || p.image}"`).join('; ')}` : '',
+      w.total ? `Waiting for you: ${w.held} comment${w.held === 1 ? '' : 's'} only you should answer, ${w.posts} post${w.posts === 1 ? '' : 's'} and ${w.drafts} repl${w.drafts === 1 ? 'y' : 'ies'} to approve${w.failed ? `, ${w.failed} that failed` : ''}.` : 'Nothing waits for you.',
+    ].filter(Boolean);
+    const text = `Hi Badji,\n\nHere's today on PairMundo's Facebook Page and Instagram.\n\n${lines.join('\n\n')}`;
+    await tellBadji(`Today: ${posted.length} post${posted.length === 1 ? '' : 's'}, ${answered} repl${answered === 1 ? 'y' : 'ies'}`, text);
+    return text;
+  };
+
+  // ---------- the clock ----------
+  let running = false;
+  const once = async (key, fn) => { if (get(key) === ymd()) return; set(key, ymd()); try { await fn(); } catch (e) { event('error', `${key}: ${e.message}`); } };
+  /** One run. index.js calls it every 2 minutes. */
+  const tick = async () => {
+    if (running || process.env.SOCIAL_OFF) return;
+    running = true;
+    try {
+      if (mode() !== 'paused') {
+        // Fridays it plans the week ahead; and whenever nothing is planned for the next 3 days, it plans at once.
+        const soon = db.prepare("SELECT COUNT(*) n FROM social_posts WHERE status IN ('draft', 'queued') AND planned_for > ? AND planned_for <= ?")
+          .get(iso(), new Date(now().getTime() + 3 * 86400000).toISOString()).n;
+        // Mondays it reviews last week and updates its playbook first.
+        if (weekdayHome() === 'Mon' && localHour() >= 8) await once('learn_on', () => learn());
+        if (weekdayHome() === 'Fri' && localHour() >= 9) await once('plan_fri_on', () => plan());
+        else if (!soon && localHour() >= 7) await once('plan_on', () => plan());
+      }
+      try { await postDue(); } catch (e) { event('error', `Posting: ${e.message}`); }
+      if (meta && mode() !== 'paused' && now().getTime() - Date.parse(get('comments_at') || 0) >= COMMENTS_EVERY_MS) {
+        set('comments_at', iso());
+        try { await pollComments(); } catch (e) { event('error', `Comments: ${e.message}`); }
+      }
+      try { await replyDue(); } catch (e) { event('error', `Replies: ${e.message}`); }
+      if (localHour() >= 18) await once('digest_on', () => digest());
+    } finally { running = false; }
+  };
+
+  // ---------- admin ----------
+  const postView = (p) => ({ ...p, image_url: imageUrl(p.image), when: label(new Date(p.planned_for)), link: trackedLink(p.id),
+    caption_fb_final: fill(p.caption_fb, p.id), metrics: metricsOf(p), signups: ['published', 'partial'].includes(p.status) ? signupsFor(sourceKey(p)) : null });
+  const waiting = () => {
+    const n = (q, ...a) => db.prepare(q).get(...a).n;
+    const posts = n("SELECT COUNT(*) n FROM social_posts WHERE status = 'draft'");
+    const held = n("SELECT COUNT(*) n FROM social_comments WHERE status = 'held'");
+    const drafts = n("SELECT COUNT(*) n FROM social_comments WHERE status = 'draft'");
+    const failedN = n("SELECT COUNT(*) n FROM social_posts WHERE status IN ('failed', 'partial') AND planned_for >= datetime('now', '-3 days')") + n("SELECT COUNT(*) n FROM social_comments WHERE status = 'failed'");
+    return { posts, held, drafts, failed: failedN, total: posts + held + drafts + failedN };
+  };
+  const status = () => ({
+    name: SOCIAL_AGENT_NAME, ai: !!brain.ai, mode: mode(), paused_reason: get('paused_reason'), mode_before_pause: get('mode_before_pause'),
+    meta: meta ? { page_id: meta.pageId, instagram: !!meta.igUserId, checked: JSON.parse(get('meta_check') || 'null') } : null,
+    slots: slotsText(), notes: notes(), notify_email: notifyTo(), replies_per_hour: Number(get('replies_per_hour')) || MAX_REPLIES_HOUR,
+    waiting: waiting(),
+    upcoming: db.prepare("SELECT * FROM social_posts WHERE status IN ('draft', 'queued', 'failed', 'partial') AND planned_for >= ? ORDER BY planned_for").all(new Date(now().getTime() - LATE_MS).toISOString()).map(postView),
+    past: db.prepare("SELECT * FROM social_posts WHERE status IN ('published', 'partial', 'skipped', 'failed') AND planned_for < ? ORDER BY planned_for DESC LIMIT 30").all(iso()).map(postView),
+    comments_waiting: db.prepare("SELECT * FROM social_comments WHERE status IN ('held', 'draft', 'failed') ORDER BY status = 'held' DESC, id").all(),
+    comments_recent: db.prepare("SELECT * FROM social_comments WHERE status IN ('sent', 'hidden', 'ignored', 'skipped') AND reason IS NOT 'From before the agent started' ORDER BY id DESC LIMIT 40").all(),
+    playbook: playbook(),
+    lessons: db.prepare('SELECT id, summary, slot_advice, by, created_at FROM social_lessons ORDER BY id DESC LIMIT 8').all(),
+    library: LIBRARY.map((x) => ({ ...x, url: imageUrl(x.key) })),
+    events: db.prepare('SELECT kind, body, created_at FROM social_events ORDER BY id DESC LIMIT 25').all(),
+  });
+  api.get('/admin/social', admin, wrap(() => status()));
+  api.post('/admin/social/settings', admin, wrap((req) => {
+    const b = req.body || {};
+    if (b.mode === 'resume') resume(req.user.name || 'the admin');
+    else if ('mode' in b) {
+      if (!['approval', 'auto', 'paused'].includes(b.mode)) throw bad('Mode is approval, auto or paused.');
+      set('mode', b.mode);
+      if (b.mode !== 'paused') set('paused_reason', null);
+      if (b.mode === 'auto') {
+        // Everything already approved-in-waiting goes; escalations still wait.
+        db.prepare("UPDATE social_posts SET status = 'queued' WHERE status = 'draft' AND planned_for > ?").run(iso());
+        db.prepare("UPDATE social_comments SET status = 'queued' WHERE status = 'draft'").run();
+      }
+      event('mode', `Mode set to ${b.mode} by ${req.user.name || 'the admin'}.`);
+    }
+    if ('slots' in b) {
+      const v = str(b.slots, 400) || DEFAULT_SLOTS;
+      try { parseSlots(v); } catch (e) { throw bad(e.message); }
+      set('slots', v);
+    }
+    if ('notes' in b) set('notes', String(b.notes || '').trim().slice(0, 2000) || null);
+    if ('notify_email' in b) { const e = normEmail(b.notify_email); if (e && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) throw bad('Enter a valid email.'); set('notify_email', e || null); }
+    if ('replies_per_hour' in b) {
+      const n = Number(b.replies_per_hour);
+      if (!Number.isInteger(n) || n < 1 || n > 60) throw bad('Replies an hour is 1 to 60.');
+      set('replies_per_hour', n);
+    }
+    return status();
+  }));
+  const readWhen = (v) => {
+    const m = String(v || '').match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})/);
+    if (!m) throw bad('Pick a date and time.');
+    return homeTime(m[1], Number(m[2]), Number(m[3])).toISOString();
+  };
+  const readImage = (v) => {
+    const x = String(v || '').trim();
+    if (LIBRARY_KEYS.includes(x) || /^https:\/\/\S+\.(jpe?g)(\?\S*)?$/i.test(x)) return x;
+    throw bad('Pick a picture from the library, or give an https link to a JPEG.');
+  };
+  api.post('/admin/social/posts', admin, wrap((req) => {
+    const b = req.body || {};
+    const image = readImage(b.image);
+    const when = readWhen(b.planned_for);
+    const fb = String(b.caption_fb || '').trim(); const ig = String(b.caption_ig || '').trim() || fb;
+    if (!fb) throw bad('Write the caption.');
+    const lib = libraryItem(image);
+    const id = db.prepare("INSERT INTO social_posts (planned_for, lang, audience, theme, image, caption_fb, caption_ig, status, origin) VALUES (?,?,?,?,?,?,?,'queued','admin')")
+      .run(when, lib?.lang || null, lib?.audience || null, str(b.theme, 200) || 'Your own post', image, fb.slice(0, 5000), ig.slice(0, 2200)).lastInsertRowid;
+    event('plan', `${req.user.name || 'The admin'} added a post for ${label(new Date(when))}.`);
+    return postView(post(id));
+  }));
+  api.post('/admin/social/posts/:id', admin, wrap(async (req) => {
+    const p = post(Number(req.params.id));
+    if (!p) throw notFound();
+    const b = req.body || {};
+    const action = b.action;
+    if (action === 'posted_by_hand') {
+      db.prepare("UPDATE social_posts SET status = 'published', published_at = ?, reason = 'Posted by hand' WHERE id = ?").run(iso(), p.id);
+      return postView(post(p.id));
+    }
+    if (!['draft', 'queued', 'failed', 'partial'].includes(p.status)) throw bad('That post already went out or was dropped.');
+    const fields = {};
+    if (typeof b.caption_fb === 'string') fields.caption_fb = b.caption_fb.trim().slice(0, 5000);
+    if (typeof b.caption_ig === 'string') fields.caption_ig = b.caption_ig.trim().slice(0, 2200);
+    if (b.image) fields.image = readImage(b.image);
+    if (b.planned_for) fields.planned_for = readWhen(b.planned_for);
+    const keys = Object.keys(fields);
+    if (keys.length) db.prepare(`UPDATE social_posts SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => fields[k]), p.id);
+    if (action === 'skip') db.prepare("UPDATE social_posts SET status = 'skipped', reason = 'Skipped by the admin' WHERE id = ?").run(p.id);
+    else if (action === 'approve') db.prepare("UPDATE social_posts SET status = 'queued', error = NULL WHERE id = ?").run(p.id);
+    else if (action === 'publish') {
+      if (!meta) throw bad('Meta is not connected yet, so post it by hand and press "I posted it".');
+      db.prepare("UPDATE social_posts SET status = 'queued', planned_for = ?, error = NULL WHERE id = ?").run(iso(), p.id);
+      await publish(post(p.id));
+    } else if (action !== 'save') throw bad('Choose approve, publish, save or skip.');
+    return postView(post(p.id));
+  }));
+  api.post('/admin/social/comments/:id', admin, wrap(async (req) => {
+    const c = comment(Number(req.params.id));
+    if (!c) throw notFound();
+    if (!['draft', 'held', 'failed', 'queued'].includes(c.status)) throw bad('That comment was already handled.');
+    const b = req.body || {};
+    const text = typeof b.reply_text === 'string' ? b.reply_text.trim().slice(0, 2000) : c.reply_text;
+    if (b.action === 'skip' || b.action === 'handled') {
+      db.prepare("UPDATE social_comments SET status = 'skipped', reason = ?, done_at = ? WHERE id = ?").run(b.action === 'handled' ? 'Answered by Badji' : 'Skipped by the admin', iso(), c.id);
+    } else if (b.action === 'save') db.prepare('UPDATE social_comments SET reply_text = ? WHERE id = ?').run(text, c.id);
+    else if (b.action === 'send' || b.action === 'hide') {
+      if (b.action === 'send' && !text) throw bad('Write the reply.');
+      if (!meta) throw bad('Meta is not connected yet.');
+      db.prepare("UPDATE social_comments SET action = ?, reply_text = ?, status = 'queued', send_after = NULL WHERE id = ?").run(b.action === 'hide' ? 'hide' : 'reply', text, c.id);
+      await act(comment(c.id));
+    } else throw bad('Choose send, hide, save, skip or handled.');
+    return comment(c.id);
+  }));
+  api.post('/admin/social/approve-all', admin, wrap(() => ({
+    posts: db.prepare("UPDATE social_posts SET status = 'queued' WHERE status = 'draft' AND planned_for > ?").run(iso()).changes,
+    comments: db.prepare("UPDATE social_comments SET status = 'queued', send_after = NULL WHERE status = 'draft'").run().changes,
+  })));
+  // Badji's own version of the playbook: kept as the newest, and the next review starts from it.
+  api.post('/admin/social/playbook', admin, wrap((req) => {
+    const lines = String(req.body?.playbook || '').split('\n').map((x) => x.trim().replace(/^[-•*]\s*/, '')).filter(Boolean).slice(0, 30);
+    db.prepare("INSERT INTO social_lessons (playbook, summary, by) VALUES (?, ?, ?)").run(lines.map((x) => `- ${x}`).join('\n'), lines.length ? 'Edited by hand.' : 'Cleared by hand.', req.user.name || 'admin');
+    event('learn', `${req.user.name || 'The admin'} edited the playbook.`);
+    return { playbook: playbook() };
+  }));
+  const runJob = async (job) => {
+    if (job === 'learn') { const r = await learn(); return r.skipped ? { skipped: true } : r; }
+    if (job === 'plan') return plan();
+    if (job === 'comments') { if (!meta) throw bad('Meta is not connected yet.'); return pollComments(); }
+    if (job === 'digest') return { text: await digest() };
+    if (job === 'tick') { await tick(); return { ok: true }; }
+    if (job === 'test') {
+      if (!meta) throw bad('Meta is not connected yet: set META_PAGE_ID and META_PAGE_TOKEN (and META_IG_USER_ID for Instagram) on Render.');
+      try {
+        const r = await meta.verify();
+        set('meta_check', JSON.stringify({ ...r, at: iso() }));
+        if (mode() === 'paused' && /Meta refused/.test(get('paused_reason') || '')) resume('a successful Meta check');
+        return r;
+      } catch (e) { throw bad(`Meta refused: ${e.message}`); }
+    }
+    throw bad('Unknown job.');
+  };
+  api.post('/admin/social/run', admin, wrap((req) => runJob(req.body?.job)));
+
+  return { tick, runJob, learn, refreshMetrics, playbook, plan, postDue, pollComments, replyDue, digest, status, waiting };
+}

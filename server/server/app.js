@@ -13,6 +13,9 @@ import { mountPipeline } from './pipeline.js';
 import { mountOutreach } from './outreach.js';
 import { createGmailMailbox } from './outreach-mail.js';
 import { createBrain } from './outreach-brain.js';
+import { mountSocial } from './social-agent.js';
+import { createMeta } from './social-meta.js';
+import { createSocialBrain } from './social-brain.js';
 import { mountHiring } from './hiring.js';
 import { mountNearby } from './nearby.js';
 import { mountCommunity } from './community.js';
@@ -123,7 +126,7 @@ export function seedPrograms(db) {
   }
 }
 
-export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo, outreachMailbox = createGmailMailbox(), outreachBrain = createBrain(), outreachResolveMx, now } = {}) {
+export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo, outreachMailbox = createGmailMailbox(), outreachBrain = createBrain(), outreachResolveMx, socialMeta = createMeta(), socialBrain = createSocialBrain(), now } = {}) {
   const UPLOAD_DIR = process.env.UPLOAD_DIR || 'data/uploads';
   // Demo accounts' addresses don't exist, so nothing is sent to them.
   const sendMail = mailer;
@@ -3382,6 +3385,17 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     ...(now ? { now } : {}), ...(outreachResolveMx ? { resolveMx: outreachResolveMx } : {}), settleWaitingAccounts: () => partners.settleAllSuggested(), agencyStats: (a) => agencyStats(a), pendingLogins: () => partners.pendingLogins() });
   app.runOutreach = outreach.tick;
   app.outreach = outreach;
+  // The social agent: posts on PairMundo's Facebook Page and Instagram and answers their comments (social-agent.js).
+  const socialAgent = mountSocial(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, meta: socialMeta, brain: socialBrain, ...(now ? { now } : {}),
+    trialDays: () => trialDays(),
+    appsLine: () => [liveStoreUrl(process.env.PLAY_STORE_URL) ? 'Android (Google Play)' : null, liveStoreUrl(process.env.APP_STORE_URL) ? 'iPhone (App Store)' : 'iPhone coming soon', 'the web at pairmundo.com'].filter(Boolean).join(', '),
+    memberStats: () => {
+      const r = db.prepare(`SELECT COALESCE(SUM(role = 'aupair'), 0) aupairs, COALESCE(SUM(role = 'family'), 0) families, COUNT(DISTINCT CASE WHEN role = 'aupair' THEN country END) countries
+        FROM users WHERE role IN ('aupair', 'family') AND demo = 0 AND test_account = 0 AND suspended = 0`).get();
+      return `${r.aupairs} au pairs from ${r.countries} countries and ${r.families} host families have joined so far.`;
+    } });
+  app.runSocial = socialAgent.tick;
+  app.socialAgent = socialAgent;
   mountHiring(api, { db, wrap, requireRole, rateLimit, HttpError, str, normEmail, mailer, publicBase, notify, video, addTeamMember });
   const community = mountCommunity(api, { db, wrap, requireAuth, requireRole, HttpError, str, normEmail, hashPassword, mailer, withMedia, publicBase, notify, csvCell, shortName });
   const nearby = mountNearby(api, { db, wrap, requireAuth, requireRole, HttpError, str, tx, notify, publicUser, getUser, getProfile, blockedBetween, closedApart,
@@ -3911,6 +3925,8 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
       // The outreach agent: what waits for Badji (held = money, contracts, odd cases) and drafts to approve.
       outreach_held: n("SELECT COUNT(*) n FROM outreach_messages WHERE direction = 'out' AND status = 'held'"),
       outreach_waiting: n("SELECT COUNT(*) n FROM outreach_messages WHERE direction = 'out' AND status IN ('held', 'draft', 'failed')"),
+      // The social agent: posts and comment replies waiting for an OK, and comments only Badji should answer.
+      social_waiting: socialAgent.waiting().total,
       open_requests: n(`SELECT COUNT(*) n FROM match_requests WHERE status = 'pending' AND from_user NOT IN ${FAKE_IDS} AND to_user NOT IN ${FAKE_IDS}`),
       matches: n(`SELECT COUNT(*) n FROM match_requests WHERE status = 'accepted' AND from_user NOT IN ${FAKE_IDS} AND to_user NOT IN ${FAKE_IDS}`),
       placements_active: n(`SELECT COUNT(*) n FROM placements WHERE status IN ('confirmed','active') AND family_id NOT IN ${FAKE_IDS} AND aupair_id NOT IN ${FAKE_IDS}`),

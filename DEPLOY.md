@@ -158,6 +158,25 @@ On launch day, Admin → Waitlist → **Launch email** tells everyone the apps a
 - **Email me the samples** sends you each version first, so you can read them in your inbox.
 - Each press sends up to the number in the box (100 by default) and stops at the first failure. Pressing again carries on with whoever hasn't had it; nobody gets it twice. Resend's free plan sends 100 emails a day and 3,000 a month, so either send 100 a day or upgrade the Resend plan for launch week.
 
+## Social agent
+
+Admin → **Social agent** runs PairMundo's own Facebook Page and Instagram. Every Friday it plans next week's posts (one per posting slot, Tue and Thu 19:30 and Sun 11:00 by default) with a picture from `public/media/social`, publishes each at its time, checks comments every 10 minutes, answers them in the commenter's language, hides spam, and sends you the comments only a person should answer (complaints, safety, legal, press, partners). Every Monday it reviews how its posts did (likes, comments, shares, and sign-ups from each post's own `?src=social-fb-…` link) and every change you made to its drafts, rewrites its playbook, and emails you what it learned. It starts in approval mode: nothing goes out until you press **Approve** (or **Let it run on its own**). A post nobody approved by its time is skipped. It writes with Claude when `ANTHROPIC_API_KEY` is set, otherwise from templates.
+
+It works without Meta too: then it only plans, and each post has **Copy Facebook text**, **Copy Instagram text** and **I posted it**. To let it post and answer by itself (about 20 minutes, once):
+
+1. **Instagram as a professional account linked to the Page.** In the Instagram app: Settings → Account type and tools → Switch to professional account (Business). Then on Facebook: Page → Settings → Linked accounts → Instagram → Connect.
+2. **A Meta app.** At [developers.facebook.com/apps](https://developers.facebook.com/apps) → **Create app** → "Other" → **Business**, name it "PairMundo social agent". It can stay in development mode: you're its admin and it only manages your own Page and Instagram.
+3. **A token.** Open the [Graph API Explorer](https://developers.facebook.com/tools/explorer/), pick the app, and under Permissions add `pages_show_list`, `pages_manage_posts`, `pages_manage_engagement`, `pages_read_engagement`, `pages_read_user_engagement`, `instagram_basic`, `instagram_content_publish`, `instagram_manage_comments` and `business_management`. Press **Generate Access Token** and allow everything for the PairMundo Page and Instagram.
+4. **Make it long-lived.** Paste that token into the [Access Token Debugger](https://developers.facebook.com/tools/debug/accesstoken/) and press **Extend Access Token**. Copy the new token back into the Explorer, and run `me/accounts`. The `access_token` next to the PairMundo Page is the Page token (it doesn't expire), and `id` is the Page ID.
+5. **The Instagram ID.** In the Explorer, run `<page id>?fields=instagram_business_account`. The `id` inside is the Instagram account ID.
+6. **On Render** add `META_PAGE_ID`, `META_PAGE_TOKEN` and `META_IG_USER_ID`, then in Admin → Social agent → Settings press **Check the Meta connection**.
+
+If Meta ever refuses the token (you changed your Facebook password, or removed the app), the agent pauses and emails you. Make a new token (steps 3 and 4), update `META_PAGE_TOKEN`, and press **Check the Meta connection**: it resumes by itself.
+
+Facebook **groups** can't be posted to by any app since Meta removed group posting in April 2024, so keep posting in groups yourself with the daily group pack.
+
+Optional: `SOCIAL_AGENT_NAME` (default "Mundi Social"), `SOCIAL_NOTIFY_EMAIL` (where its emails go; otherwise the outreach one), `SOCIAL_OFF=1` to switch it off.
+
 ## Video calls
 
 Matched families and au pairs can start a video call from their chat. It works with no setup: each call gets a hard-to-guess room on the free Jitsi Meet service (meet.jit.si). Jitsi may ask the first person in the room to sign in with Google, GitHub or Facebook.
