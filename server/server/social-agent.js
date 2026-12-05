@@ -195,7 +195,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     const c = candidates.find((x) => x.id === pick?.pick);
     if (!c) throw new Error(`none of the photos for "${query}" fit`);
     const image = await render({ src: c.src, headline, subline, lang, format });
-    return { image, stock_src: c.src, stock_credit: `${c.photographer || 'A photographer'} on Pexels${c.page_url ? ` · ${c.page_url}` : ''}` };
+    return { image, stock_src: c.src, stock_credit: `${c.photographer || 'A photographer'} on ${c.source || 'Pexels'}${c.page_url ? ` · ${c.page_url}` : ''}` };
   };
   const plan = async (days = 9) => {
     const slots = freeSlots(days);
@@ -574,7 +574,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     // New words for a stock picture: print them on the same photo again.
     const head = typeof b.headline === 'string' ? str(b.headline, 120) : null; const subl = typeof b.subline === 'string' ? str(b.subline, 200) : null;
     if (p.stock_src && (!b.image || b.image === p.image) && ((head && head !== p.headline) || (subl != null && subl !== (p.subline || '')))) {
-      if (!stockOn()) throw bad('Stock photos are off: set PEXELS_API_KEY.');
+      if (!stockOn()) throw bad('Stock photos are off: set PIXABAY_API_KEY (or PEXELS_API_KEY).');
       fields.headline = head || p.headline; fields.subline = subl ?? p.subline;
       fields.image = await render({ src: p.stock_src, headline: fields.headline, subline: fields.subline, lang: p.lang || 'en', format: p.format || 'post' });
     }

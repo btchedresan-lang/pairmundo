@@ -61,7 +61,9 @@ services:
         sync: false
       - key: META_IG_USER_ID
         sync: false
-      # Free stock photos for Nova's posts (pexels.com/api). Empty = only the media library.
+      # Free stock photos for Nova's posts (pixabay.com/api/docs and/or pexels.com/api). Empty = only the media library.
+      - key: PIXABAY_API_KEY
+        sync: false
       - key: PEXELS_API_KEY
         sync: false
       # Optional nightly database backups to a second, private bucket (uses the S3_* endpoint and keys above).
