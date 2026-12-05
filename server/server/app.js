@@ -16,6 +16,7 @@ import { createBrain } from './outreach-brain.js';
 import { mountSocial } from './social-agent.js';
 import { createMeta } from './social-meta.js';
 import { createSocialBrain } from './social-brain.js';
+import { createStock } from './social-stock.js';
 import { mountHiring } from './hiring.js';
 import { mountNearby } from './nearby.js';
 import { mountCommunity } from './community.js';
@@ -126,7 +127,7 @@ export function seedPrograms(db) {
   }
 }
 
-export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo, outreachMailbox = createGmailMailbox(), outreachBrain = createBrain(), outreachResolveMx, socialMeta = createMeta(), socialBrain = createSocialBrain(), now } = {}) {
+export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo, outreachMailbox = createGmailMailbox(), outreachBrain = createBrain(), outreachResolveMx, socialMeta = createMeta(), socialBrain = createSocialBrain(), socialStock = createStock(), now } = {}) {
   const UPLOAD_DIR = process.env.UPLOAD_DIR || 'data/uploads';
   // Demo accounts' addresses don't exist, so nothing is sent to them.
   const sendMail = mailer;
@@ -3387,12 +3388,15 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
   app.outreach = outreach;
   // The social agent: posts on PairMundo's Facebook Page and Instagram and answers their comments (social-agent.js).
   const socialAgent = mountSocial(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, meta: socialMeta, brain: socialBrain, ...(now ? { now } : {}),
+    stock: socialStock, saveMedia: (name, buf) => storage.save(name, buf, 'image/jpeg'),
     trialDays: () => trialDays(),
     appsLine: () => [liveStoreUrl(process.env.PLAY_STORE_URL) ? 'Android (Google Play)' : null, liveStoreUrl(process.env.APP_STORE_URL) ? 'iPhone (App Store)' : 'iPhone coming soon', 'the web at pairmundo.com'].filter(Boolean).join(', '),
     memberStats: () => {
       const r = db.prepare(`SELECT COALESCE(SUM(role = 'aupair'), 0) aupairs, COALESCE(SUM(role = 'family'), 0) families, COUNT(DISTINCT CASE WHEN role = 'aupair' THEN country END) countries
         FROM users WHERE role IN ('aupair', 'family') AND demo = 0 AND test_account = 0 AND suspended = 0`).get();
-      return `${r.aupairs} au pairs from ${r.countries} countries and ${r.families} host families have joined so far.`;
+      const top = db.prepare(`SELECT country, role, COUNT(*) n FROM users WHERE role IN ('aupair', 'family') AND demo = 0 AND test_account = 0 AND suspended = 0 AND country IS NOT NULL
+        GROUP BY country, role ORDER BY n DESC LIMIT 12`).all().map((x) => `${x.country} ${x.role === 'aupair' ? 'au pairs' : 'families'} ${x.n}`).join(', ');
+      return `${r.aupairs} au pairs from ${r.countries} countries and ${r.families} host families have joined so far.${top ? ` Biggest groups: ${top}.` : ''}`;
     } });
   app.runSocial = socialAgent.tick;
   app.socialAgent = socialAgent;

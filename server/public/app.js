@@ -3398,7 +3398,8 @@ async function adminSocial(head, part) {
   const modeBtns = s.mode === 'paused' ? '<button class="btn sm" data-mode="resume">Resume</button>'
     : `${s.mode === 'approval' ? '<button class="btn secondary sm" data-mode="auto">Let it run on its own</button>' : '<button class="btn secondary sm" data-mode="approval">Ask me first</button>'}<button class="btn ghost sm" data-mode="paused">Pause</button>`;
   const setup = [!s.meta && 'Connect Facebook and Instagram so it can post and answer by itself (DEPLOY.md, "Social agent"). Until then, copy its posts by hand.',
-    !s.ai && 'Add ANTHROPIC_API_KEY on Render so it writes with Claude and answers comments. Until then it uses templates.'].filter(Boolean);
+    !s.ai && 'Add ANTHROPIC_API_KEY on Render so it writes with Claude and answers comments. Until then it uses templates.',
+    !s.stock && 'Add a free PEXELS_API_KEY (pexels.com/api) so it can make posts from fresh stock photos, in every language. Until then it uses the media library.'].filter(Boolean);
   const top = `<section class="admin-section"><div class="card"><div class="spread"><div><strong>${modeText}</strong>
       <div class="muted small">${s.meta ? `Connected to ${esc(s.meta.checked?.page || 'the Facebook Page')}${s.meta.instagram ? ` and Instagram${s.meta.checked?.instagram ? ` @${esc(s.meta.checked.instagram)}` : ''}` : ''}` : 'Not connected to Facebook and Instagram yet'} · ${s.upcoming.length} post${s.upcoming.length === 1 ? '' : 's'} planned</div></div>
       <div class="row" style="gap:6px">${modeBtns}</div></div>
@@ -3413,7 +3414,7 @@ async function adminSocial(head, part) {
       <div data-thumb style="flex:none;cursor:pointer">${socMedia(p.thumb, `width:96px;height:${p.format === 'post' ? 120 : 170}px;object-fit:cover;border-radius:10px;display:block`)}</div>
       <div style="flex:1;min-width:0">
         <div class="spread"><strong>${esc(p.when)}</strong>${socChip(p.status)}</div>
-        <div class="muted small">${p.format !== 'post' ? `<strong>${SOC_FORMAT[p.format]}</strong> · ` : ''}${SOC_AUDIENCE[p.audience] || 'Your own post'} · ${p.lang === 'sv' ? 'Swedish' : 'English'}${p.theme ? ` · ${esc(p.theme)}` : ''}</div>
+        <div class="muted small">${p.format !== 'post' ? `<strong>${SOC_FORMAT[p.format]}</strong> · ` : ''}${SOC_AUDIENCE[p.audience] || 'Your own post'} · ${esc(s.all_languages[p.lang] || p.lang || '')}${p.theme ? ` · ${esc(p.theme)}` : ''}${p.stock_credit ? ` · <span title="${esc(p.stock_credit)}">📷 ${esc(p.stock_credit.split(' · ')[0])}</span>` : ''}</div>
         ${p.format === 'story' ? '<p class="small muted" style="margin:8px 0">A Story shows only the picture, for 24 hours, on Facebook and Instagram.</p>' : `<p class="small" style="white-space:pre-wrap;margin:8px 0">${preview(String(p.caption_fb || '').replaceAll('{link}', '🔗 its tracked link'))}</p>`}
         ${p.error ? `<p class="small" style="color:var(--warn)">${esc(p.error)}</p>` : ''}
         <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -3424,6 +3425,8 @@ async function adminSocial(head, part) {
         ${s.meta ? '' : `<div data-handrow hidden><div class="row small" style="gap:6px;margin-top:8px;align-items:center"><span class="muted">1.</span>${p.format === 'story' ? '' : '<button class="btn ghost sm" data-copy="fb">Copy Facebook text</button><button class="btn ghost sm" data-copy="ig">Copy Instagram text</button>'}
           <a class="btn ghost sm" href="${esc(p.thumb)}" download>Save ${p.format === 'reel' ? 'video' : 'picture'}</a><span class="muted">2. Post it, then</span><button class="btn ghost sm" data-pact="posted_by_hand">Mark as posted</button></div></div>`}
         <div data-editor hidden style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
+          ${p.stock_src ? `<div class="field"><label>Headline on the picture</label><input data-f="headline" value="${esc(p.headline || '')}"></div>
+          <div class="field"><label>Line under it</label><input data-f="subline" value="${esc(p.subline || '')}"></div>` : ''}
           ${p.format === 'story' ? '' : `<div class="field"><label>Facebook <span class="muted small">· {link} becomes the post's tracked link</span></label><textarea data-f="caption_fb" rows="6">${esc(p.caption_fb || '')}</textarea></div>
           <div class="field"><label>Instagram</label><textarea data-f="caption_ig" rows="6">${esc(p.caption_ig || '')}</textarea></div>`}
           <div class="row" style="gap:12px;flex-wrap:wrap"><div class="field" style="flex:1;min-width:180px"><label>Picture</label><select data-f="image">${libOptions(p.image)}</select></div>
@@ -3492,13 +3495,15 @@ async function adminSocial(head, part) {
       <div class="row" style="gap:12px;flex-wrap:wrap"><div class="field" style="flex:2;min-width:200px"><label>Feed posts</label><input name="slots" value="${esc(s.slots)}"></div>
         <div class="field" style="flex:1;min-width:140px"><label>Reels</label><input name="reel_slots" value="${esc(s.reel_slots)}"></div>
         <div class="field" style="flex:2;min-width:200px"><label>Stories</label><input name="story_slots" value="${esc(s.story_slots)}"></div></div>
+      <div class="field"><label>Languages it posts in</label><div class="row" style="gap:14px;flex-wrap:wrap">${Object.entries(s.all_languages).map(([k, v]) => `<label class="row small" style="gap:6px;align-items:center"><input type="checkbox" name="lang_${k}" value="1" ${s.languages.includes(k) ? 'checked' : ''} style="width:auto"> ${esc(v)}</label>`).join('')}</div>
+        <p class="muted small" style="margin:4px 0 0">It spreads the week over these, following where members come from. Comments and DMs are always answered in the person's own language.</p></div>
       <label class="row small" style="gap:8px;margin:0 0 12px;align-items:center"><input type="checkbox" name="dms" value="1" ${s.dms ? 'checked' : ''} style="width:auto"> Answer DMs on Messenger and Instagram</label>
       <div class="field"><label>Notes for the agent <span class="muted small">· news, offers, what to push this month</span></label><textarea name="notes" rows="3">${esc(s.notes)}</textarea></div>
       <div class="row" style="gap:12px;flex-wrap:wrap"><div class="field" style="flex:2;min-width:220px"><label>Send alerts and the daily summary to</label><input name="notify_email" type="email" value="${esc(s.notify_email)}"></div>
         <div class="field" style="flex:1;min-width:140px"><label>Most replies an hour</label><input name="replies_per_hour" type="number" min="1" max="60" value="${s.replies_per_hour}"></div></div>
       <button class="btn sm">Save settings</button></form></div>
     <details class="card"><summary><strong>How it works, and tools</strong></summary>
-      <p class="small">Mondays it reviews last week and updates its lessons. Fridays it plans next week: one post per posting time, about two for families to one for au pairs, in English or Swedish. Each post goes to the Facebook Page and Instagram at its time. Reels and Stories go out at their own times. Comments and DMs are checked every 10 minutes, and you get a summary email after 18:00. Facebook groups can't be posted to by any app, so keep using the daily group pack for those.</p>
+      <p class="small">Mondays it reviews last week and updates its lessons. Fridays it plans next week: one post per posting time, about two for families to one for au pairs, spread over your languages. With a Pexels key it also finds fresh stock photos, picks the best one by looking at them, and prints the headline on it in the post's language. Each post goes to the Facebook Page and Instagram at its time. Reels and Stories go out at their own times. Comments and DMs are checked every 10 minutes, and you get a summary email after 18:00. Facebook groups can't be posted to by any app, so keep using the daily group pack for those.</p>
       <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost sm" data-job="test">Check the Meta connection</button><button class="btn ghost sm" data-job="digest">Email me the summary now</button><button class="btn ghost sm" data-job="tick">Run now</button></div>
       <p class="small" style="margin-top:12px"><strong>Lately</strong></p><ul class="small">${s.events.slice(0, 10).map((e) => `<li>${fmtTime(e.created_at)}: ${esc(e.body)}</li>`).join('') || '<li class="muted">Nothing yet.</li>'}</ul></details>`;
 
@@ -3507,7 +3512,11 @@ async function adminSocial(head, part) {
   const act = async (fn, ok) => { try { const r = await fn(); if (ok) toast(typeof ok === 'function' ? ok(r) : ok); reload(); } catch (e) { toast(e.message); } };
   document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => act(() => api('/admin/social/settings', { method: 'POST', body: { mode: b.dataset.mode } }), 'Saved.'); });
   const form = (id, fn) => { const f = document.getElementById(id); if (f) f.onsubmit = (e) => { e.preventDefault(); fn(formData(e.target)); }; };
-  form('socSettings', (f) => act(() => api('/admin/social/settings', { method: 'POST', body: { ...f, dms: f.dms === '1', replies_per_hour: Number(f.replies_per_hour) } }), 'Saved.'));
+  form('socSettings', (f) => {
+    const languages = Object.keys(f).filter((k) => k.startsWith('lang_')).map((k) => k.slice(5));
+    const rest = Object.fromEntries(Object.entries(f).filter(([k]) => !k.startsWith('lang_')));
+    act(() => api('/admin/social/settings', { method: 'POST', body: { ...rest, languages, dms: f.dms === '1', replies_per_hour: Number(f.replies_per_hour) } }), 'Saved.');
+  });
   form('socPlaybook', (f) => act(() => api('/admin/social/playbook', { method: 'POST', body: f }), 'Saved.'));
   form('socNew', (f) => act(() => api('/admin/social/posts', { method: 'POST', body: f }), 'Scheduled.'));
   const nb = document.getElementById('socNewBtn');
@@ -3521,7 +3530,7 @@ async function adminSocial(head, part) {
     c.querySelector('[data-edit]').onclick = () => { ed.hidden = !ed.hidden; };
     const hb = c.querySelector('[data-byhand]'); if (hb) hb.onclick = () => { const r = c.querySelector('[data-handrow]'); r.hidden = !r.hidden; };
     c.querySelectorAll('[data-pact]').forEach((b) => { b.onclick = () => {
-      const body = { action: b.dataset.pact, ...(ed.hidden && b.dataset.pact !== 'save' ? {} : { caption_fb: val('caption_fb'), caption_ig: val('caption_ig'), image: val('image'), planned_for: val('planned_for') }) };
+      const body = { action: b.dataset.pact, ...(ed.hidden && b.dataset.pact !== 'save' ? {} : { caption_fb: val('caption_fb'), caption_ig: val('caption_ig'), image: val('image'), planned_for: val('planned_for'), headline: val('headline'), subline: val('subline') }) };
       act(() => api(`/admin/social/posts/${c.dataset.post}`, { method: 'POST', body }), { approve: 'Approved. It goes out at its time.', publish: 'Posted.', save: 'Saved.', skip: 'Dropped.', posted_by_hand: 'Marked as posted.' }[b.dataset.pact]);
     }; });
     c.querySelectorAll('[data-copy]').forEach((b) => { b.onclick = async () => {

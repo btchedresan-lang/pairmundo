@@ -17,7 +17,8 @@
 // by its time is skipped. Badji switches it to running on its own when he's happy with what it writes. Escalations
 // always wait for him. Without Meta connected it still plans the posts, for Badji to copy and post by hand.
 // Facebook groups stay manual: Meta removed group posting for all apps in April 2024.
-import { LIBRARY, LIBRARY_KEYS, mediaFile } from './social-brain.js';
+import { LIBRARY, LIBRARY_KEYS, LANGUAGES, mediaFile } from './social-brain.js';
+import { composeCreative } from './social-stock.js';
 
 export const SOCIAL_AGENT_NAME = process.env.SOCIAL_AGENT_NAME || 'Nova';
 const HOME_TZ = 'Europe/Stockholm';
@@ -70,6 +71,8 @@ CREATE TABLE IF NOT EXISTS social_events (id INTEGER PRIMARY KEY, kind TEXT NOT 
   add('social_posts', 'format', "TEXT NOT NULL DEFAULT 'post'"); // post | reel | story
   add('social_comments', 'kind', "TEXT NOT NULL DEFAULT 'comment'"); // comment | dm
   add('social_comments', 'thread_id');
+  // A stock photo Nova made into a branded picture: the photo's address, who took it, and the words printed on it.
+  add('social_posts', 'stock_src'); add('social_posts', 'stock_credit'); add('social_posts', 'headline'); add('social_posts', 'subline');
 }
 
 /** "Tue 19:30, Sun 11:00" → [{ dow: 2, h: 19, m: 30 }, …]; throws on anything it can't read. */
@@ -99,7 +102,7 @@ export const homeTime = (ymd, h, m, tz = HOME_TZ) => {
 };
 
 export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, meta, brain, now = () => new Date(),
-  memberStats = () => '', trialDays = () => 0, appsLine = () => 'the web at pairmundo.com' }) {
+  memberStats = () => '', trialDays = () => 0, appsLine = () => 'the web at pairmundo.com', stock = null, saveMedia = null, compose = composeCreative }) {
   ensureSocialSchema(db);
   const bad = (m) => new HttpError(400, m);
   const notFound = () => new HttpError(404, 'Not found.');
@@ -119,6 +122,8 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
   const reelSlots = () => get('reel_slots') ?? DEFAULT_REEL_SLOTS;
   const storySlots = () => get('story_slots') ?? DEFAULT_STORY_SLOTS;
   const dmsOn = () => get('dms', '1') === '1';
+  /** The languages Nova posts in (all of them unless Badji narrowed it down). */
+  const languages = () => (get('languages') || Object.keys(LANGUAGES).join(',')).split(',').map((x) => x.trim()).filter((x) => LANGUAGES[x]);
   const where = (c) => (c.kind === 'dm' ? (c.platform === 'messenger' ? 'Messenger' : 'Instagram DM') : c.platform === 'instagram' ? 'Instagram comment' : 'Facebook comment');
   const notes = () => get('notes') || '';
   /** The lessons the agent follows now, one per line. */
@@ -142,7 +147,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
   };
 
   // ---------- posts ----------
-  const imageUrl = (image) => (/^https:\/\//.test(image) ? image : `${publicBase()}/media/social/${mediaFile(image)}`);
+  const imageUrl = (image) => (/^https?:\/\//.test(image) ? image : `${publicBase()}/media/social/${mediaFile(image)}`);
   const formatOf = (image) => libraryItem(image)?.format || (/\.mp4(\?|$)/i.test(image) ? 'reel' : 'post');
   const libraryItem = (key) => LIBRARY.find((x) => x.key === key) || null;
   const trackedLink = (id) => `${publicBase()}/?src=social-fb-${id}`;
@@ -173,22 +178,51 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     .map((p) => `${p.image} (${p.audience}, ${p.lang}) "${p.theme}": ${signupsFor(sourceKey(p))} sign-ups`).join('; ');
 
   /** Writes posts for the free slots ahead. In approval mode they wait for Badji; on auto they're queued. */
+  const stockOn = () => !!(stock && saveMedia);
+  /** Prints the headline and line on the photo and saves it where Meta can fetch it. Returns its public address. */
+  const render = async ({ src, headline, subline, lang, format }) => {
+    const photo = await stock.download(src);
+    const buf = await compose({ photo, headline, subline, lang, format });
+    const url = await saveMedia(`social-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.jpg`, buf);
+    return /^https?:\/\//.test(url) ? url : `${publicBase()}${url}`;
+  };
+  /** Finds stock photos for the query, lets Claude pick one by looking at them, and makes the branded picture. */
+  const stockCreative = async ({ query, headline, subline, lang, audience, format }) => {
+    const candidates = await stock.search(query, { orientation: 'portrait', count: 8 });
+    if (!candidates.length) throw new Error(`no stock photos for "${query}"`);
+    let pick = null;
+    try { pick = await brain.pickStock({ candidates, query, headline, audience, format }); } catch { pick = { pick: candidates[0].id }; }
+    const c = candidates.find((x) => x.id === pick?.pick);
+    if (!c) throw new Error(`none of the photos for "${query}" fit`);
+    const image = await render({ src: c.src, headline, subline, lang, format });
+    return { image, stock_src: c.src, stock_credit: `${c.photographer || 'A photographer'} on Pexels${c.page_url ? ` · ${c.page_url}` : ''}` };
+  };
   const plan = async (days = 9) => {
     const slots = freeSlots(days);
     if (!slots.length) return { added: 0 };
     const recent = db.prepare("SELECT planned_for, image, theme FROM social_posts WHERE status <> 'skipped' ORDER BY planned_for DESC LIMIT 12").all()
       .map((r) => ({ date: r.planned_for.slice(0, 10), image: r.image, theme: r.theme || '' }));
-    const r = await brain.planWeek({ slots, recent, stats: memberStats(), sources: sources(), notes: notes(), trialDays: trialDays(), apps: appsLine(), playbook: playbook() });
+    const r = await brain.planWeek({ slots, recent, stats: memberStats(), sources: sources(), notes: notes(), trialDays: trialDays(), apps: appsLine(), playbook: playbook(),
+      languages: languages(), stock: stockOn() });
     let added = 0;
     for (const p of r?.posts || []) {
       const slot = slots.find((x) => x.id === p.slot);
-      // The media must exist and be of the slot's format; feed posts and Reels need both captions, Stories none.
-      if (!slot || libraryItem(p.image)?.format !== slot.format) continue;
+      // The media must exist and be of the slot's format (or a stock photo for a post or Story); feed posts and Reels
+      // need both captions, Stories none.
+      const isStock = p.image === 'stock' && stockOn() && slot?.format !== 'reel' && p.stock_query && p.headline;
+      if (!slot || (!isStock && libraryItem(p.image)?.format !== slot.format)) continue;
       if (slot.format !== 'story' && (!p.caption_facebook || !p.caption_instagram)) continue;
       if (db.prepare("SELECT 1 FROM social_posts WHERE planned_for = ? AND format = ? AND status <> 'skipped'").get(slot.at, slot.format)) continue;
       const fb = slot.format === 'story' ? '' : p.caption_facebook.slice(0, 5000); const ig = slot.format === 'story' ? '' : p.caption_instagram.slice(0, 2200);
-      db.prepare('INSERT INTO social_posts (planned_for, format, lang, audience, theme, image, caption_fb, caption_ig, status, caption_fb_orig, caption_ig_orig, image_orig) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(slot.at, slot.format, p.lang, p.audience, str(p.theme, 200), p.image, fb, ig, mode() === 'auto' ? 'queued' : 'draft', fb, ig, p.image);
+      let made = { image: p.image, stock_src: null, stock_credit: null };
+      if (isStock) {
+        try { made = await stockCreative({ query: p.stock_query, headline: str(p.headline, 120), subline: str(p.subline, 200), lang: p.lang, audience: p.audience, format: slot.format }); }
+        catch (e) { event('error', `Stock photo for ${slot.label}: ${e.message}. That slot stays free.`); continue; }
+      }
+      db.prepare(`INSERT INTO social_posts (planned_for, format, lang, audience, theme, image, caption_fb, caption_ig, status, caption_fb_orig, caption_ig_orig, image_orig, stock_src, stock_credit, headline, subline)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(slot.at, slot.format, p.lang, p.audience, str(p.theme, 200), made.image, fb, ig, mode() === 'auto' ? 'queued' : 'draft', fb, ig, made.image, made.stock_src, made.stock_credit,
+          isStock ? str(p.headline, 120) : null, isStock ? str(p.subline, 200) : null);
       added++;
     }
     if (added) event('plan', `Planned ${added} post${added === 1 ? '' : 's'}${mode() === 'auto' ? '' : ', waiting for your OK'}.`);
@@ -433,7 +467,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
   };
 
   // ---------- admin ----------
-  const thumbOf = (image) => (/^https:\/\//.test(image) ? image : `/media/social/${mediaFile(image)}`);
+  const thumbOf = (image) => (/^https?:\/\//.test(image) ? image : `/media/social/${mediaFile(image)}`);
   const postView = (p) => ({ ...p, format: p.format || 'post', image_url: imageUrl(p.image), thumb: thumbOf(p.image), when: label(new Date(p.planned_for)), link: trackedLink(p.id),
     caption_fb_final: fill(p.caption_fb, p.id), metrics: metricsOf(p), signups: ['published', 'partial'].includes(p.status) ? signupsFor(sourceKey(p)) : null });
   const waiting = () => {
@@ -447,6 +481,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
   const status = () => ({
     name: SOCIAL_AGENT_NAME, ai: !!brain.ai, mode: mode(), paused_reason: get('paused_reason'), mode_before_pause: get('mode_before_pause'),
     meta: meta ? { page_id: meta.pageId, instagram: !!meta.igUserId, checked: JSON.parse(get('meta_check') || 'null') } : null,
+    languages: languages(), all_languages: LANGUAGES, stock: stockOn(),
     slots: slotsText(), reel_slots: reelSlots(), story_slots: storySlots(), dms: dmsOn(), notes: notes(), notify_email: notifyTo(), replies_per_hour: Number(get('replies_per_hour')) || MAX_REPLIES_HOUR,
     waiting: waiting(),
     upcoming: db.prepare("SELECT * FROM social_posts WHERE status IN ('draft', 'queued', 'failed', 'partial') AND planned_for >= ? ORDER BY planned_for").all(new Date(now().getTime() - LATE_MS).toISOString()).map(postView),
@@ -484,6 +519,11 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
       const v = str(b[k], 400) || '';
       try { parseSlots(v); } catch (e) { throw bad(e.message); }
       set(k, v);
+    }
+    if ('languages' in b) {
+      const list = (Array.isArray(b.languages) ? b.languages : String(b.languages || '').split(',')).map((x) => String(x).trim()).filter((x) => LANGUAGES[x]);
+      if (!list.length) throw bad('Pick at least one language.');
+      set('languages', [...new Set(list)].join(','));
     }
     if ('dms' in b) set('dms', b.dms === true || b.dms === '1' || b.dms === 'on' ? '1' : '0');
     if ('notes' in b) set('notes', String(b.notes || '').trim().slice(0, 2000) || null);
@@ -531,7 +571,14 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     const fields = {};
     if (typeof b.caption_fb === 'string') fields.caption_fb = b.caption_fb.trim().slice(0, 5000);
     if (typeof b.caption_ig === 'string') fields.caption_ig = b.caption_ig.trim().slice(0, 2200);
-    if (b.image) { fields.image = readImage(b.image); fields.format = formatOf(fields.image); }
+    // New words for a stock picture: print them on the same photo again.
+    const head = typeof b.headline === 'string' ? str(b.headline, 120) : null; const subl = typeof b.subline === 'string' ? str(b.subline, 200) : null;
+    if (p.stock_src && (!b.image || b.image === p.image) && ((head && head !== p.headline) || (subl != null && subl !== (p.subline || '')))) {
+      if (!stockOn()) throw bad('Stock photos are off: set PEXELS_API_KEY.');
+      fields.headline = head || p.headline; fields.subline = subl ?? p.subline;
+      fields.image = await render({ src: p.stock_src, headline: fields.headline, subline: fields.subline, lang: p.lang || 'en', format: p.format || 'post' });
+    }
+    if (b.image && b.image !== p.image) { fields.image = readImage(b.image); fields.format = formatOf(fields.image); fields.stock_src = null; fields.headline = null; fields.subline = null; fields.stock_credit = null; }
     if (b.planned_for) fields.planned_for = readWhen(b.planned_for);
     const keys = Object.keys(fields);
     if (keys.length) db.prepare(`UPDATE social_posts SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => fields[k]), p.id);

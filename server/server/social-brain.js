@@ -7,6 +7,20 @@
 
 const MODEL = () => process.env.SOCIAL_MODEL || process.env.OUTREACH_MODEL || 'claude-opus-5-5';
 
+/** The languages Nova can post in. The app itself speaks the first six; posts in the others say the app is in English. */
+export const LANGUAGES = { en: 'English', sv: 'Swedish', de: 'German', fr: 'French', es: 'Spanish', pt: 'Portuguese', nl: 'Dutch', da: 'Danish', no: 'Norwegian' };
+export const APP_LANGS = ['en', 'sv', 'de', 'fr', 'es', 'pt'];
+/** Who each language reaches, so the mix follows PairMundo's markets. */
+export const LANGUAGE_MARKETS = `en: expat families everywhere, and au pairs from every country (the shared language of au pairs)
+sv: Swedish host families (the first market, where most families are)
+de: host families in Germany, Austria and German-speaking Switzerland (big au pair countries)
+fr: host families in France, Belgium and French-speaking Switzerland and Canada
+es: au pairs from Spain and Latin America (Colombia, Mexico, Argentina...), and host families in Spain
+pt: au pairs from Brazil and Portugal
+nl: host families in the Netherlands and Flanders
+da: host families in Denmark
+no: host families in Norway`;
+
 /** The pictures the agent can post (server/public/media/social). Add a file there and a line here to give it more. */
 export const LIBRARY = [
   { key: 'welcome', lang: 'en', audience: 'both', shows: 'Brand intro: "Hej, world. We\'re PairMundo." The au pair app where host families and au pairs find each other.' },
@@ -87,8 +101,10 @@ Private messages (DMs on Messenger or Instagram) follow the same rules, with the
 
 const schema = (properties) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
 const s = { type: 'string' };
-const PLAN_SCHEMA = () => schema({ posts: { type: 'array', items: schema({ slot: s, image: { type: 'string', enum: LIBRARY_KEYS }, lang: { type: 'string', enum: ['en', 'sv'] },
+const PLAN_SCHEMA = () => schema({ posts: { type: 'array', items: schema({ slot: s, image: { type: 'string', enum: [...LIBRARY_KEYS, 'stock'] }, lang: { type: 'string', enum: Object.keys(LANGUAGES) },
+  stock_query: s, headline: s, subline: s,
   audience: { type: 'string', enum: ['family', 'aupair', 'both'] }, theme: s, caption_facebook: s, caption_instagram: s }) } });
+const PICK_SCHEMA = schema({ pick: s, reason: s });
 const LEARN_SCHEMA = schema({ playbook: { type: 'array', items: s }, summary: s, slot_advice: s });
 const COMMENT_SCHEMA = schema({
   category: { type: 'string', enum: ['question', 'interest_family', 'interest_aupair', 'praise', 'complaint', 'safety', 'legal', 'partner', 'press', 'spam', 'abuse', 'other'] },
@@ -111,12 +127,16 @@ export function createSocialBrain({ client } = {}) {
   };
   return {
     ai: true,
-    async planWeek({ slots, recent, stats, sources, notes, trialDays, apps, playbook }) {
+    async planWeek({ slots, recent, stats, sources, notes, trialDays, apps, playbook, languages = ['en', 'sv'], stock = false }) {
       return ask({ system: `You run PairMundo's own Facebook Page and Instagram account: you plan and write the posts. Badji, the co-founder, approves or lets you publish.\n\n${facts({ trialDays, apps })}\n\n${VOICE}`,
         format: PLAN_SCHEMA(), effort: 'medium', user: `Plan one item for each of these slots (keep each slot's id exactly). Each slot has a format: a feed post, a Reel or a Story, and must use media of that format: ${slots.map((x) => `${x.id} (${x.label}, ${x.format || 'post'})`).join('; ')}.
 Media you can use (key, format, language on it, audience, what it shows):
 ${LIBRARY.map((x) => `- ${x.key} [${x.format}, ${x.lang}, ${x.audience}]: ${x.shows}`).join('\n')}
-The picture and the caption must fit together: the caption's language must match the picture's text (a Swedish picture gets a Swedish caption). Mix audiences over the week (roughly 2 family posts to 1 au pair post, since families pay), mix English and Swedish (most families we target are in Sweden; expats read English; au pairs read English), and don't reuse a picture posted in the last 3 weeks unless you must.
+${stock ? `You can also use a fresh stock photo instead of a library item, for feed posts and Stories (not Reels): set image to "stock", stock_query to 3 to 6 English search words for a natural, warm photo (for example "au pair reading to toddler", "young woman airport backpack", "father kids kitchen breakfast"; real-life moments, diverse people, no text or logos), headline to a short punchy line in the post's language (at most 8 words) and subline to one supporting line in that language (at most 16 words). PairMundo prints the headline and subline on the photo with its logo, so it looks like our other ads. Use stock for at least half of the posts in languages other than English and Swedish (the library pictures only have English or Swedish text on them), and now and then in English and Swedish too, for variety. For library items leave stock_query, headline and subline "".` : 'Leave stock_query, headline and subline "".'}
+Languages to post in this week: ${languages.map((l) => `${l} (${LANGUAGES[l] || l})`).join(', ')}. Who each one reaches:
+${LANGUAGE_MARKETS}
+Spread the week over these languages following where our members and sign-ups come from (live numbers below), with English and Swedish most often. ${languages.some((l) => !APP_LANGS.includes(l)) ? `The app speaks ${APP_LANGS.map((l) => LANGUAGES[l]).join(', ')}; a post in another language says in a few words that the app is in English (or one of those).` : ''}
+The media and the caption must fit together: a library item's caption must be in the language of the text on it (an English picture gets an English caption, a Swedish one Swedish). Mix audiences over the week (roughly 2 family posts to 1 au pair post, since families pay; but Spanish and Portuguese posts are mostly for au pairs), and don't reuse a picture posted in the last 3 weeks unless you must.
 Each Facebook caption ends with this link on its own line: {link} (it is replaced with a tracked link per post; write it exactly as {link}).
 Recently posted (newest first, don't repeat the angle): ${recent.length ? recent.map((r) => `${r.date} ${r.image}: ${r.theme}`).join('; ') : 'nothing yet'}.
 Live numbers: ${stats}
@@ -132,6 +152,16 @@ The post they commented on: ${String(post || '').slice(0, 1200) || '(no caption)
 ${earlier ? `Earlier in this ${channel === 'dm' ? 'conversation' : 'comment thread'}, oldest first:\n${earlier}\n` : ''}New ${channel === 'dm' ? 'message' : 'comment'} from ${comment.author}: ${comment.text}
 
 Decide what to do. reply_text is the reply (for "escalate", the reply you suggest Badji posts; for "hide" and "ignore", ""). summary: one line in English on what they said. reason: one line in English on why this action.` });
+    },
+    /** Looks at the stock photos found for a post and picks the one that fits best, or none. */
+    async pickStock({ candidates, query, headline, audience, format }) {
+      const anthropic = await getClient();
+      const content = [{ type: 'text', text: `We need a photo for a PairMundo ${format === 'story' ? 'Story (tall, 9:16)' : 'feed post (4:5)'} for ${audience === 'aupair' ? 'au pairs' : audience === 'family' ? 'host families' : 'families and au pairs'}. The search was "${query}", and the headline printed on it will be "${headline}". The bottom third gets dark and carries the text, so the subject should sit in the upper two thirds.
+Pick the photo that best feels like a real, warm moment of family life, childcare or a young person abroad, with natural light and genuine expressions. Avoid: text, logos, watermarks, cheesy posing, anything sad, unsafe or suggestive, children shown in a way a parent wouldn't like, or a scene that doesn't fit the headline. Answer with the photo's id, or "" if none is good enough, and one line of reason.` }];
+      for (const c of candidates) { content.push({ type: 'text', text: `Photo id ${c.id}${c.alt ? `: ${c.alt}` : ''}` }, { type: 'image', source: { type: 'url', url: c.thumb } }); }
+      const res = await anthropic.beta.messages.create({ model: MODEL(), max_tokens: 2000, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+        messages: [{ role: 'user', content }], output_config: { effort: 'low', format: { type: 'json_schema', schema: PICK_SCHEMA } } });
+      return JSON.parse(res.content.filter((b) => b.type === 'text').map((b) => b.text).join(''));
     },
     /** The weekly self-review: what worked, what Badji changed, and a new playbook for the weeks ahead. */
     async learn({ playbook, posts, edits, comments, slots, notes }) {
@@ -180,13 +210,14 @@ export const fallbackSocialBrain = {
     return { posts: slots.map((slot) => {
       const f = slot.format || 'post'; const pool = pools[f]; const i = n[f]++;
       const pic = pool[i % pool.length];
-      if (f === 'story') return { slot: slot.id, image: pic.key, lang: pic.lang, audience: pic.audience, theme: pic.shows, caption_facebook: '', caption_instagram: '' };
+      if (f === 'story') return { slot: slot.id, image: pic.key, lang: pic.lang, audience: pic.audience, theme: pic.shows, caption_facebook: '', caption_instagram: '', stock_query: '', headline: '', subline: '' };
       const lines = TEMPLATES[pic.audience][pic.lang];
       const body = lines[(recent.length + i) % lines.length];
-      return { slot: slot.id, image: pic.key, lang: pic.lang, audience: pic.audience, theme: pic.shows.split(':')[0],
+      return { slot: slot.id, image: pic.key, lang: pic.lang, audience: pic.audience, theme: pic.shows.split(':')[0], stock_query: '', headline: '', subline: '',
         caption_facebook: `${body}\n\n👉 {link}`, caption_instagram: `${body}\n\n${pic.lang === 'sv' ? 'Länk i bion' : 'Link in bio'} 👆\n\n${TAGS[pic.lang]}` };
     }) };
   },
+  async pickStock({ candidates }) { return { pick: candidates[0]?.id || '', reason: 'The first result.' }; },
   async learn({ playbook, postRows = [] }) {
     // Without Claude: keep the playbook and note which pictures did best, by sign-ups then engagement.
     const top = [...postRows].sort((a, b) => (b.signups - a.signups) || (b.score - a.score)).slice(0, 3).filter((p) => p.signups || p.score);

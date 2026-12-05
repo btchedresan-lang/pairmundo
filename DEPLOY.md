@@ -160,7 +160,11 @@ On launch day, Admin → Waitlist → **Launch email** tells everyone the apps a
 
 ## Social agent
 
-Admin → **Nova** (the social agent) runs PairMundo's own Facebook Page and Instagram. Every Friday it plans next week: feed posts (Tue and Thu 19:30, Sun 11:00), a Reel (Sat 11:00) and Stories (Mon, Wed and Fri 12:00), all changeable in Settings, from the media in `public/media/social` (feed pictures, `reels/` videos and `stories/` 9:16 pictures). It publishes each at its time, checks comments and DMs every 10 minutes, answers them in the person's language, hides spam comments, and sends you what only a person should answer (complaints, safety, legal, payments, press, partners). Every Monday it reviews how its posts did (likes, comments, shares, and sign-ups from each post's own `?src=social-fb-…` link) and every change you made to its drafts, rewrites its playbook, and emails you what it learned. It starts in approval mode: nothing goes out until you press **Approve** (or **Let it run on its own**). A post nobody approved by its time is skipped. It writes with Claude when `ANTHROPIC_API_KEY` is set, otherwise from templates.
+Admin → **Nova** (the social agent) runs PairMundo's own Facebook Page and Instagram. Every Friday it plans next week: feed posts (Tue and Thu 19:30, Sun 11:00), a Reel (Sat 11:00) and Stories (Mon, Wed and Fri 12:00), all changeable in Settings, from the media in `public/media/social` (feed pictures, `reels/` videos and `stories/` 9:16 pictures). It publishes each at its time, checks comments and DMs every 10 minutes, answers them in the person's language, hides spam comments, and sends you what only a person should answer (complaints, safety, legal, payments, press, partners). Every Monday it reviews how its posts did (likes, comments, shares, and sign-ups from each post's own `?src=social-fb-…` link) and every change you made to its drafts, rewrites its playbook, and emails you what it learned. **Languages:** it posts in English, Swedish, German, French, Spanish, Portuguese, Dutch, Danish and Norwegian, spread over the week by where members come from (narrow it down in Settings). Comments and DMs are answered in the person's own language.
+
+**Fresh stock photos:** add `PEXELS_API_KEY` (free at [pexels.com/api](https://www.pexels.com/api/), and Pexels photos are free for commercial use) and Nova also searches for photos that fit each post, looks at the results and picks the best, then prints the headline and a line in the post's language on it with the PairMundo logo, a pairmundo.com button and a small "photo for illustration" note. These pictures are saved in the same photo storage as profile photos (`S3_*` above), so Meta can fetch them. You can change the words on the picture before approving it.
+
+It starts in approval mode: nothing goes out until you press **Approve** (or **Let it run on its own**). A post nobody approved by its time is skipped. It writes with Claude when `ANTHROPIC_API_KEY` is set, otherwise from templates.
 
 It works without Meta too: then it only plans, and each post has **Copy Facebook text**, **Copy Instagram text** and **I posted it**. To let it post and answer by itself (about 20 minutes, once):
 
@@ -177,7 +181,7 @@ If Meta ever refuses the token (you changed your Facebook password, or removed t
 
 Facebook **groups** can't be posted to by any app since Meta removed group posting in April 2024, so keep posting in groups yourself with the daily group pack.
 
-Optional: `SOCIAL_AGENT_NAME` (default "Nova"), `SOCIAL_NOTIFY_EMAIL` (where its emails go; otherwise the outreach one), `SOCIAL_OFF=1` to switch it off.
+Optional: `PEXELS_API_KEY` (stock photos), `SOCIAL_AGENT_NAME` (default "Nova"), `SOCIAL_NOTIFY_EMAIL` (where its emails go; otherwise the outreach one), `SOCIAL_OFF=1` to switch it off.
 
 ## Video calls
 
