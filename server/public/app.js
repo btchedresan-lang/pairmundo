@@ -3211,7 +3211,7 @@ const ADMIN_MENU = [
     ['partners', '🧩', 'Partner offers', 'Offers shown on the placement checklist.'],
     ['referrals', '🔁', 'Referrals', 'People sent to a partner agency for help.'],
     ['affiliations', '🏅', 'Affiliations', 'Memberships agencies say they have.', null, null, 'agency_network']]],
-  ['Marketing', [['social', '📱', 'Social agent', 'Posts on your Facebook Page and Instagram, answers comments and learns every week. Anything sensitive comes to you.', 'social_waiting']]],
+  ['Marketing', [['social', '📱', 'Nova', 'Your social media agent. Posts on your Facebook Page and Instagram, answers comments and learns every week. Anything sensitive comes to you.', 'social_waiting']]],
   ['Community', [['community', '🌍', 'Community Managers', 'Managers, their events, costs and monthly pay.'],
     ['meetups', '📍', 'Meetups', 'Meetups members and agencies host on Nearby.']]],
   ['Program', [['placements', '🧳', 'Placements', 'Every placement on the platform.'],
@@ -3251,7 +3251,7 @@ async function adminOverview(head) {
     <div class="funnel"><div><span>Confirmed email</span><strong>${x.confirmed}</strong></div><div class="bar"><span style="width:${pct(x.confirmed, x.signed_up)}%"></span></div>
       <div><span>Complete profile</span><strong>${x.complete}</strong></div><div class="bar"><span style="width:${pct(x.complete, x.signed_up)}%"></span></div></div></div>`;
   // Stripe checks IDs on its own, so members without the badge simply haven't verified yet: a number to know, not a task.
-  const todo = [['Mundi needs you', s.outreach_waiting, '#/admin/outreach'], ['Social agent needs you', s.social_waiting, '#/admin/social'], ['Open reports', s.open_reports, '#/admin/reports'],
+  const todo = [['Mundi needs you', s.outreach_waiting, '#/admin/outreach'], ['Nova needs you', s.social_waiting, '#/admin/social'], ['Open reports', s.open_reports, '#/admin/reports'],
     ['Certificates to check', s.pending_certificates, '#/admin/certificates']];
   const kpis = [['Not ID verified yet', s.pending_verification, '#/admin/users'], ['On the waitlist', s.waitlist, '#/admin/waitlist'], ['Pending likes', s.open_requests], ['Matches', s.matches],
     ['Active placements', s.placements_active, '#/admin/placements'], ['Completed placements', s.placements_completed], ['Reviews', s.reviews]];

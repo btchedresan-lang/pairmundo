@@ -1,4 +1,4 @@
-// The social agent: it runs PairMundo's own Facebook Page and Instagram account, so Badji only steps in for the
+// Nova, the social agent: it runs PairMundo's own Facebook Page and Instagram account, so Badji only steps in for the
 // comments that need a person.
 //
 //   Planning (Fridays)      next week's posts, one per posting slot: a picture from the library, captions for
@@ -19,7 +19,7 @@
 // Facebook groups stay manual: Meta removed group posting for all apps in April 2024.
 import { LIBRARY, LIBRARY_KEYS, mediaFile } from './social-brain.js';
 
-export const SOCIAL_AGENT_NAME = process.env.SOCIAL_AGENT_NAME || 'Mundi Social';
+export const SOCIAL_AGENT_NAME = process.env.SOCIAL_AGENT_NAME || 'Nova';
 const HOME_TZ = 'Europe/Stockholm';
 export const DEFAULT_SLOTS = 'Tue 19:30, Thu 19:30, Sun 11:00';
 export const DEFAULT_REEL_SLOTS = 'Sat 11:00';

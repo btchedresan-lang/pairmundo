@@ -160,7 +160,7 @@ On launch day, Admin → Waitlist → **Launch email** tells everyone the apps a
 
 ## Social agent
 
-Admin → **Social agent** runs PairMundo's own Facebook Page and Instagram. Every Friday it plans next week: feed posts (Tue and Thu 19:30, Sun 11:00), a Reel (Sat 11:00) and Stories (Mon, Wed and Fri 12:00), all changeable in Settings, from the media in `public/media/social` (feed pictures, `reels/` videos and `stories/` 9:16 pictures). It publishes each at its time, checks comments and DMs every 10 minutes, answers them in the person's language, hides spam comments, and sends you what only a person should answer (complaints, safety, legal, payments, press, partners). Every Monday it reviews how its posts did (likes, comments, shares, and sign-ups from each post's own `?src=social-fb-…` link) and every change you made to its drafts, rewrites its playbook, and emails you what it learned. It starts in approval mode: nothing goes out until you press **Approve** (or **Let it run on its own**). A post nobody approved by its time is skipped. It writes with Claude when `ANTHROPIC_API_KEY` is set, otherwise from templates.
+Admin → **Nova** (the social agent) runs PairMundo's own Facebook Page and Instagram. Every Friday it plans next week: feed posts (Tue and Thu 19:30, Sun 11:00), a Reel (Sat 11:00) and Stories (Mon, Wed and Fri 12:00), all changeable in Settings, from the media in `public/media/social` (feed pictures, `reels/` videos and `stories/` 9:16 pictures). It publishes each at its time, checks comments and DMs every 10 minutes, answers them in the person's language, hides spam comments, and sends you what only a person should answer (complaints, safety, legal, payments, press, partners). Every Monday it reviews how its posts did (likes, comments, shares, and sign-ups from each post's own `?src=social-fb-…` link) and every change you made to its drafts, rewrites its playbook, and emails you what it learned. It starts in approval mode: nothing goes out until you press **Approve** (or **Let it run on its own**). A post nobody approved by its time is skipped. It writes with Claude when `ANTHROPIC_API_KEY` is set, otherwise from templates.
 
 It works without Meta too: then it only plans, and each post has **Copy Facebook text**, **Copy Instagram text** and **I posted it**. To let it post and answer by itself (about 20 minutes, once):
 
@@ -169,7 +169,7 @@ It works without Meta too: then it only plans, and each post has **Copy Facebook
 3. **A token.** Open the [Graph API Explorer](https://developers.facebook.com/tools/explorer/), pick the app, and under Permissions add `pages_show_list`, `pages_manage_posts`, `pages_manage_engagement`, `pages_read_engagement`, `pages_read_user_engagement`, `instagram_basic`, `instagram_content_publish`, `instagram_manage_comments`, `business_management`, and for DMs `pages_messaging` and `instagram_manage_messages`. Press **Generate Access Token** and allow everything for the PairMundo Page and Instagram.
 4. **Make it long-lived.** Paste that token into the [Access Token Debugger](https://developers.facebook.com/tools/debug/accesstoken/) and press **Extend Access Token**. Copy the new token back into the Explorer, and run `me/accounts`. The `access_token` next to the PairMundo Page is the Page token (it doesn't expire), and `id` is the Page ID.
 5. **The Instagram ID.** In the Explorer, run `<page id>?fields=instagram_business_account`. The `id` inside is the Instagram account ID.
-6. **On Render** add `META_PAGE_ID`, `META_PAGE_TOKEN` and `META_IG_USER_ID`, then in Admin → Social agent → Settings press **Check the Meta connection**.
+6. **On Render** add `META_PAGE_ID`, `META_PAGE_TOKEN` and `META_IG_USER_ID`, then in Admin → Nova → Settings press **Check the Meta connection**.
 
 **DMs need two more things.** In the Instagram app: Settings → Messages and story replies → Message controls → Connected tools → **Allow access to messages**. And Meta only lets an app answer people who aren't admins of the app once `pages_messaging` and `instagram_manage_messages` have **Advanced Access**: in the app's dashboard → App Review → Permissions and features, request Advanced Access for both (Meta asks for business verification and a short screen recording of the agent answering a message; it usually takes a few days). Until then, DMs show up in Admin with a suggested reply, and sending fails with a clear message, so answer those from the Meta Business Suite inbox. Meta also only allows a reply within 24 hours of the person's last message; older ones come to you.
 
@@ -177,7 +177,7 @@ If Meta ever refuses the token (you changed your Facebook password, or removed t
 
 Facebook **groups** can't be posted to by any app since Meta removed group posting in April 2024, so keep posting in groups yourself with the daily group pack.
 
-Optional: `SOCIAL_AGENT_NAME` (default "Mundi Social"), `SOCIAL_NOTIFY_EMAIL` (where its emails go; otherwise the outreach one), `SOCIAL_OFF=1` to switch it off.
+Optional: `SOCIAL_AGENT_NAME` (default "Nova"), `SOCIAL_NOTIFY_EMAIL` (where its emails go; otherwise the outreach one), `SOCIAL_OFF=1` to switch it off.
 
 ## Video calls
 
