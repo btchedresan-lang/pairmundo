@@ -73,7 +73,25 @@ test('Pexels search: portrait photos with the photographer, sent with the key', 
   const r = await s.search('au pair park');
   assert.equal(seen.opts.headers.Authorization, 'k1');
   assert.match(seen.url, /orientation=portrait/);
-  assert.deepEqual(r[0], { id: '9', src: 'https://images.pexels.com/9.jpeg?auto=compress&cs=tinysrgb&w=1600', thumb: 'https://images.pexels.com/9-m.jpeg', alt: 'Au pair in park', photographer: 'Ana', page_url: 'https://www.pexels.com/photo/9' });
+  assert.deepEqual(r[0], { id: '9', src: 'https://images.pexels.com/9.jpeg?auto=compress&cs=tinysrgb&w=1600', thumb: 'https://images.pexels.com/9-m.jpeg', alt: 'Au pair in park', photographer: 'Ana', page_url: 'https://www.pexels.com/photo/9', source: 'Pexels' });
+});
+
+test('Pixabay search: vertical photos with the uploader, and both providers mixed when both keys are set', async () => {
+  const urls = [];
+  const fetchImpl = async (url) => { urls.push(url); return { ok: true, json: async () => (url.includes('pixabay')
+    ? { hits: [{ id: 5, pageURL: 'https://pixabay.com/photos/5/', user: 'Bo', tags: 'family, kitchen', largeImageURL: 'https://pixabay.com/get/5_1280.jpg', webformatURL: 'https://pixabay.com/get/5_640.jpg' },
+      { id: 6, user: 'Cy', largeImageURL: 'https://pixabay.com/get/6_1280.jpg' }] }
+    : { photos: [{ id: 9, url: 'https://www.pexels.com/photo/9', photographer: 'Ana', src: { original: 'https://images.pexels.com/9.jpeg' } }] }) }; };
+  const pb = createStock({ key: '', pixabayKey: 'pk', fetchImpl });
+  assert.deepEqual(pb.providers, ['Pixabay']);
+  const r = await pb.search('au pair family', { count: 2 });
+  assert.match(urls[0], /key=pk/); assert.match(urls[0], /orientation=vertical/); assert.match(urls[0], /per_page=3/);
+  assert.deepEqual(r[0], { id: 'pb5', src: 'https://pixabay.com/get/5_1280.jpg', thumb: 'https://pixabay.com/get/5_640.jpg', alt: 'family, kitchen', photographer: 'Bo', page_url: 'https://pixabay.com/photos/5/', source: 'Pixabay' });
+  assert.equal(r.length, 2);
+  const both = await createStock({ key: 'k1', pixabayKey: 'pk', fetchImpl }).search('x', { count: 4 });
+  assert.deepEqual(both.map((p) => p.source), ['Pixabay', 'Pexels', 'Pixabay']);
+  const oneDown = createStock({ key: 'k1', pixabayKey: 'pk', fetchImpl: async (url) => (url.includes('pixabay') ? { ok: false, status: 429 } : fetchImpl(url)) });
+  assert.deepEqual((await oneDown.search('x')).map((p) => p.id), ['9']);
 });
 
 test('planning: every language is on offer, Claude picks the stock photo, and the words are printed on it', async () => {

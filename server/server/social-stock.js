@@ -1,8 +1,10 @@
-// Stock photos for Nova: it searches Pexels (free for commercial use, no attribution required) and turns the photo it
-// picks into a branded PairMundo picture: the photo filling the frame, a dark fade at the bottom, a headline in
-// Fraunces, a line under it, a "pairmundo.com" button, the logo, and a small "photo for illustration" note.
+// Stock photos for Nova: it searches Pixabay and/or Pexels (both free for commercial use, no attribution required) and
+// turns the photo it picks into a branded PairMundo picture: the photo filling the frame, a dark fade at the bottom, a
+// headline in Fraunces, a line under it, a "pairmundo.com" button, the logo, and a small "photo for illustration" note.
 //
-//   PEXELS_API_KEY   free at pexels.com/api. Without it Nova only uses the pictures in public/media/social.
+//   PIXABAY_API_KEY  free at pixabay.com/api/docs (sign in, the key is shown on that page).
+//   PEXELS_API_KEY   free at pexels.com/api (new keys are paused at times).
+// With both set, results from both are offered. With neither, Nova only uses the pictures in public/media/social.
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,18 +15,41 @@ export const BRAND = { blue: '#3b5bdb', ink: '#1f2a5c' };
 export const ILLUSTRATION = { en: 'Photo for illustration', sv: 'Illustrationsbild', de: 'Symbolbild', fr: "Photo d'illustration", es: 'Foto ilustrativa',
   pt: 'Foto ilustrativa', nl: 'Illustratieve foto', da: 'Illustrationsfoto', no: 'Illustrasjonsfoto' };
 
-export function createStock({ key = process.env.PEXELS_API_KEY, fetchImpl = (...a) => fetch(...a) } = {}) {
-  if (!key) return null;
+const pexelsSearch = (key, fetchImpl) => async (query, { orientation, count }) => {
+  const u = new URL('https://api.pexels.com/v1/search');
+  u.search = new URLSearchParams({ query, orientation, per_page: String(Math.min(count, 30)), size: 'large' }).toString();
+  const res = await fetchImpl(u.toString(), { headers: { Authorization: key } });
+  if (!res.ok) throw new Error(`Pexels answered ${res.status}`);
+  const data = await res.json();
+  return (data.photos || []).map((p) => ({ id: String(p.id), src: p.src?.original ? `${p.src.original}?auto=compress&cs=tinysrgb&w=1600` : p.src?.large2x,
+    thumb: p.src?.medium || p.src?.large, alt: p.alt || '', photographer: p.photographer || '', page_url: p.url || '', source: 'Pexels' })).filter((p) => p.src);
+};
+const pixabaySearch = (key, fetchImpl) => async (query, { orientation, count }) => {
+  const u = new URL('https://pixabay.com/api/');
+  u.search = new URLSearchParams({ key, q: query.slice(0, 100), image_type: 'photo', safesearch: 'true',
+    orientation: orientation === 'portrait' ? 'vertical' : orientation === 'landscape' ? 'horizontal' : 'all',
+    per_page: String(Math.max(3, Math.min(count, 200))) }).toString();
+  const res = await fetchImpl(u.toString());
+  if (!res.ok) throw new Error(`Pixabay answered ${res.status}`);
+  const data = await res.json();
+  return (data.hits || []).slice(0, count).map((p) => ({ id: `pb${p.id}`, src: p.largeImageURL || p.webformatURL, thumb: p.webformatURL || p.previewURL,
+    alt: p.tags || '', photographer: p.user || '', page_url: p.pageURL || '', source: 'Pixabay' })).filter((p) => p.src);
+};
+
+export function createStock({ key = process.env.PEXELS_API_KEY, pixabayKey = process.env.PIXABAY_API_KEY, fetchImpl = (...a) => fetch(...a) } = {}) {
+  const sources = [pixabayKey && pixabaySearch(pixabayKey, fetchImpl), key && pexelsSearch(key, fetchImpl)].filter(Boolean);
+  if (!sources.length) return null;
   return {
-    /** Up to `count` photos for a search, best first. */
+    providers: [pixabayKey && 'Pixabay', key && 'Pexels'].filter(Boolean),
+    /** Up to `count` photos for a search, best first, mixed from every provider that answers. */
     async search(query, { orientation = 'portrait', count = 8 } = {}) {
-      const u = new URL('https://api.pexels.com/v1/search');
-      u.search = new URLSearchParams({ query, orientation, per_page: String(Math.min(count, 30)), size: 'large' }).toString();
-      const res = await fetchImpl(u.toString(), { headers: { Authorization: key } });
-      if (!res.ok) throw new Error(`Pexels answered ${res.status}`);
-      const data = await res.json();
-      return (data.photos || []).map((p) => ({ id: String(p.id), src: p.src?.original ? `${p.src.original}?auto=compress&cs=tinysrgb&w=1600` : p.src?.large2x,
-        thumb: p.src?.medium || p.src?.large, alt: p.alt || '', photographer: p.photographer || '', page_url: p.url || '' })).filter((p) => p.src);
+      const each = Math.ceil(count / sources.length);
+      const got = await Promise.allSettled(sources.map((s) => s(query, { orientation, count: each })));
+      if (got.every((g) => g.status === 'rejected')) throw got[0].reason;
+      const lists = got.map((g) => (g.status === 'fulfilled' ? g.value : []));
+      const out = [];
+      for (let i = 0; out.length < count && lists.some((l) => i < l.length); i++) for (const l of lists) if (l[i] && out.length < count) out.push(l[i]);
+      return out;
     },
     async download(url) {
       const res = await fetchImpl(url);
