@@ -6,7 +6,7 @@ import { openDb } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { hashPassword } from '../server/auth.js';
 import { parseSlots, homeTime } from '../server/social-agent.js';
-import { fallbackSocialBrain, LIBRARY_KEYS } from '../server/social-brain.js';
+import { fallbackSocialBrain, LIBRARY_KEYS, usableLibrary } from '../server/social-brain.js';
 import { createMeta, MetaError } from '../server/social-meta.js';
 
 // The social agent with a pretend Meta and a pretend Claude, and a clock we move by hand.
@@ -364,4 +364,63 @@ test('a DM Meta refuses (no Advanced Access yet) goes to Badji without pausing t
   assert.equal(m.status, 'held');
   assert.match(m.error, /#10/);
   assert.equal((await call('GET', '/admin/social')).body.mode, 'auto');
+});
+
+test('dated and retired media: past topical pieces drop out, and Badji can retire a picture or video for good', async () => {
+  const keys = (o) => usableLibrary(o).map((x) => x.key);
+  assert.ok(keys({ now: new Date('2026-11-20T12:00:00Z') }).includes('reels/grand-au-pair-en'));
+  assert.ok(!keys({ now: new Date('2026-12-05T12:00:00Z') }).includes('reels/grand-au-pair-en'));
+  assert.ok(!keys({ now: new Date('2026-11-20T12:00:00Z'), retired: ['reels/trust-en'] }).includes('reels/trust-en'));
+  // Without Claude, a format with nothing left to use is simply not planned.
+  const noReels = usableLibrary().filter((x) => x.format !== 'reel');
+  const r = await fallbackSocialBrain.planWeek({ slots: [{ id: 'a', format: 'reel' }, { id: 'b', format: 'post' }], recent: [], library: noReels });
+  assert.deepEqual(r.posts.map((p) => p.slot), ['b']);
+
+  const own = (await call('POST', '/admin/social/posts', { image: 'reels/trust-en', planned_for: '2026-12-27T12:00', caption_fb: 'Keys 🔑 {link}', caption_ig: 'Keys 🔑' })).body;
+  const gone = await call('POST', `/admin/social/posts/${own.id}`, { action: 'retire' });
+  assert.equal(gone.body.status, 'skipped');
+  assert.deepEqual((await call('GET', '/admin/social')).body.retired, ['reels/trust-en']);
+  await call('POST', '/admin/social/settings', { unretire: 'reels/trust-en' });
+  assert.deepEqual((await call('GET', '/admin/social')).body.retired, []);
+});
+
+test('Reel music, scoring and self-tuning: music from Instagram, a refused track falls back, and the review changes times and media itself', async () => {
+  const searches = [];
+  meta.searchMusic = async (q) => { searches.push(q); return q ? [{ id: 'a1', title: 'Sunny Steps', artist: 'Ola', trending: false }] : [{ id: 't1', title: 'Big Hit', artist: 'Mia', trending: true }]; };
+  brain.pickMusic = async ({ tracks }) => ({ pick: tracks.find((t) => t.trending).id, reason: 'Trending and warm.' });
+  await call('POST', '/admin/social/settings', { mode: 'auto' });
+  db.prepare("DELETE FROM social_posts WHERE status IN ('draft', 'queued')").run();
+  clock = new Date('2026-12-21T10:00:00Z');
+  const plans = []; const orig = brain.planWeek;
+  brain.planWeek = async (x) => { plans.push(x); return orig.call(brain, x); };
+  await app.socialAgent.plan(9);
+  brain.planWeek = orig;
+  assert.equal(plans[0].music, true);
+  assert.match(plans[0].performance, /Best: .*pts/);
+  const reel = db.prepare("SELECT * FROM social_posts WHERE format = 'reel' AND status = 'queued' ORDER BY planned_for LIMIT 1").get();
+  assert.deepEqual([reel.music_id, reel.music_title], ['t1', 'Big Hit · Mia']);
+  assert.ok(searches.includes('upbeat feel good') && searches.includes(''));
+
+  // Instagram refuses the track: the Reel still goes out, without it.
+  published.length = 0;
+  const pub = meta.publishInstagram;
+  meta.publishInstagram = async (x) => { if (x.audioId) throw new MetaError('This audio is not available', { code: 100, status: 400 }); return pub.call(meta, x); };
+  db.prepare("UPDATE social_posts SET status = 'skipped' WHERE status = 'queued' AND id <> ?").run(reel.id);
+  clock = new Date(Date.parse(reel.planned_for) + 60000);
+  await app.socialAgent.postDue();
+  meta.publishInstagram = pub;
+  assert.equal(db.prepare('SELECT status FROM social_posts WHERE id = ?').get(reel.id).status, 'published');
+  assert.deepEqual(published.filter((x) => x.platform === 'instagram').map((x) => x.audioId ?? null), [null]);
+
+  // The review retires a weak Reel and moves the feed times, by itself in auto mode.
+  const learnBefore = brain.learn;
+  brain.learn = async () => ({ playbook: ['Hooks first'], summary: 'Wednesday evenings work.', slot_advice: '', retire_media: ['reels/trust-en', 'made-up'], slots: { posts: 'Wed 20:00, Thu 19:30, Sun 11:00', reels: 'whenever', stories: '' } });
+  outbox.length = 0;
+  await app.socialAgent.learn();
+  brain.learn = learnBefore;
+  const s = (await call('GET', '/admin/social')).body;
+  assert.deepEqual(s.retired, ['reels/trust-en']);
+  assert.equal(s.slots, 'Wed 20:00, Thu 19:30, Sun 11:00');
+  assert.ok(outbox.some((m) => /Changes I made myself/.test(m.text) && /reels\/trust-en/.test(m.text)));
+  await call('POST', '/admin/social/settings', { unretire: 'reels/trust-en', mode: 'approval' });
 });

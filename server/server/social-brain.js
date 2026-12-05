@@ -52,7 +52,8 @@ const STORIES = [['references', 'family', 'References inside each au pair profil
 // Short vertical videos for Reels (public/media/social/reels), no sound.
 const REELS = [
   { key: 'reels/trust-en', lang: 'en', audience: 'family', shows: '22 s: "Would you hand your keys to a stranger?" Then how PairMundo helps you really know your au pair: real references, certificates checked, video calls, the agreement signed together.' },
-  { key: 'reels/grand-au-pair-en', lang: 'en', audience: 'family', shows: '25 s, retro video-game style: "Choose your player", the family and the au pair, "Grand Au Pair, family edition", "14 free days" badge. Fun and playful.' },
+  // Made for the week a big video game launched; dated after that, so it is no longer offered.
+  { key: 'reels/grand-au-pair-en', lang: 'en', audience: 'family', until: '2026-11-30', shows: '25 s, retro video-game style: "Choose your player", the family and the au pair, "Grand Au Pair, family edition", "14 free days" badge. Fun and playful.' },
   { key: 'reels/features-en', lang: 'en', audience: 'family', shows: '14 s slideshow of the safety features: references, certificates, the agreement and video calls.' },
   { key: 'reels/features-sv', lang: 'sv', audience: 'family', shows: '14 s slideshow of the safety features, Swedish text: references, certificates, the agreement and video calls.' },
   { key: 'reels/profiles-en', lang: 'en', audience: 'both', shows: '10 s slideshow of the au pair profile: a profile worth reading, everything already answered, fill in your answers.' },
@@ -60,6 +61,11 @@ const REELS = [
 ].map((x) => ({ format: 'reel', ...x }));
 LIBRARY.push(...STORIES, ...REELS);
 export const LIBRARY_KEYS = LIBRARY.map((x) => x.key);
+/** The media Nova may still plan with: not past its `until` date (topical pieces) and not retired by Badji. */
+export const usableLibrary = ({ now = new Date(), retired = [] } = {}) => {
+  const today = now.toISOString().slice(0, 10);
+  return LIBRARY.filter((x) => !retired.includes(x.key) && (!x.until || today <= x.until));
+};
 /** The file for a library key: Reels are .mp4, everything else .jpg. */
 export const mediaFile = (key) => `${key}.${key.startsWith('reels/') ? 'mp4' : 'jpg'}`;
 
@@ -101,11 +107,13 @@ Private messages (DMs on Messenger or Instagram) follow the same rules, with the
 
 const schema = (properties) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
 const s = { type: 'string' };
-const PLAN_SCHEMA = () => schema({ posts: { type: 'array', items: schema({ slot: s, image: { type: 'string', enum: [...LIBRARY_KEYS, 'stock'] }, lang: { type: 'string', enum: Object.keys(LANGUAGES) },
-  stock_query: s, headline: s, subline: s,
+const PLAN_SCHEMA = (library) => schema({ posts: { type: 'array', items: schema({ slot: s, image: { type: 'string', enum: [...library.map((x) => x.key), 'stock'] }, lang: { type: 'string', enum: Object.keys(LANGUAGES) },
+  stock_query: s, headline: s, subline: s, music_query: s,
   audience: { type: 'string', enum: ['family', 'aupair', 'both'] }, theme: s, caption_facebook: s, caption_instagram: s }) } });
 const PICK_SCHEMA = schema({ pick: s, reason: s });
-const LEARN_SCHEMA = schema({ playbook: { type: 'array', items: s }, summary: s, slot_advice: s });
+const LEARN_SCHEMA = schema({ playbook: { type: 'array', items: s }, summary: s, slot_advice: s,
+  retire_media: { type: 'array', items: s }, slots: schema({ posts: s, reels: s, stories: s }) });
+const MUSIC_SCHEMA = schema({ pick: s, reason: s });
 const COMMENT_SCHEMA = schema({
   category: { type: 'string', enum: ['question', 'interest_family', 'interest_aupair', 'praise', 'complaint', 'safety', 'legal', 'partner', 'press', 'spam', 'abuse', 'other'] },
   summary: s, action: { type: 'string', enum: ['reply', 'hide', 'escalate', 'ignore'] }, reply_text: s, reason: s });
@@ -127,20 +135,25 @@ export function createSocialBrain({ client } = {}) {
   };
   return {
     ai: true,
-    async planWeek({ slots, recent, stats, sources, notes, trialDays, apps, playbook, languages = ['en', 'sv'], stock = false }) {
+    async planWeek({ slots, recent, stats, sources, notes, trialDays, apps, playbook, languages = ['en', 'sv'], stock = false, stockVideo = false, performance = '', music = false, library = usableLibrary(), today = new Date().toISOString().slice(0, 10) }) {
       return ask({ system: `You run PairMundo's own Facebook Page and Instagram account: you plan and write the posts. Badji, the co-founder, approves or lets you publish.\n\n${facts({ trialDays, apps })}\n\n${VOICE}`,
-        format: PLAN_SCHEMA(), effort: 'medium', user: `Plan one item for each of these slots (keep each slot's id exactly). Each slot has a format: a feed post, a Reel or a Story, and must use media of that format: ${slots.map((x) => `${x.id} (${x.label}, ${x.format || 'post'})`).join('; ')}.
+        format: PLAN_SCHEMA(library), effort: 'medium', user: `Today is ${today}. Plan one item for each of these slots (keep each slot's id exactly). Each slot has a format: a feed post, a Reel or a Story, and must use media of that format: ${slots.map((x) => `${x.id} (${x.label}, ${x.format || 'post'})`).join('; ')}.
 Media you can use (key, format, language on it, audience, what it shows):
-${LIBRARY.map((x) => `- ${x.key} [${x.format}, ${x.lang}, ${x.audience}]: ${x.shows}`).join('\n')}
-${stock ? `You can also use a fresh stock photo instead of a library item, for feed posts and Stories (not Reels): set image to "stock", stock_query to 3 to 6 English search words for a natural, warm photo (for example "au pair reading to toddler", "young woman airport backpack", "father kids kitchen breakfast"; real-life moments, diverse people, no text or logos), headline to a short punchy line in the post's language (at most 8 words) and subline to one supporting line in that language (at most 16 words). PairMundo prints the headline and subline on the photo with its logo, so it looks like our other ads. Use stock for at least half of the posts in languages other than English and Swedish (the library pictures only have English or Swedish text on them), and now and then in English and Swedish too, for variety. For library items leave stock_query, headline and subline "".` : 'Leave stock_query, headline and subline "".'}
+${library.map((x) => `- ${x.key} [${x.format}, ${x.lang}, ${x.audience}]: ${x.shows}`).join('\n')}
+Keep every post current: never refer to a launch, release, event, holiday, deadline, season or trend that is already over by the post's date. Timeless angles are always fine.
+${stock ? `You can also use a fresh stock photo instead of a library item, for feed posts and Stories${stockVideo ? ', and a fresh stock video clip for Reels (stock_query then describes a short moving scene, like "family laughing kitchen" or "young woman city walk")' : ' (not Reels)'}: set image to "stock", stock_query to 3 to 6 English search words for a natural, warm photo (for example "au pair reading to toddler", "young woman airport backpack", "father kids kitchen breakfast"; real-life moments, diverse people, no text or logos), headline to a short punchy line in the post's language (at most 8 words) and subline to one supporting line in that language (at most 16 words). PairMundo prints the headline and subline on the photo with its logo, so it looks like our other ads. Use stock for at least half of the posts${stockVideo ? ' and Reels' : ''} in languages other than English and Swedish (the library pictures only have English or Swedish text on them), and now and then in English and Swedish too, for variety. For library items leave stock_query, headline and subline "".` : 'Leave stock_query, headline and subline "".'}
 Languages to post in this week: ${languages.map((l) => `${l} (${LANGUAGES[l] || l})`).join(', ')}. Who each one reaches:
 ${LANGUAGE_MARKETS}
 Spread the week over these languages following where our members and sign-ups come from (live numbers below), with English and Swedish most often. ${languages.some((l) => !APP_LANGS.includes(l)) ? `The app speaks ${APP_LANGS.map((l) => LANGUAGES[l]).join(', ')}; a post in another language says in a few words that the app is in English (or one of those).` : ''}
 The media and the caption must fit together: a library item's caption must be in the language of the text on it (an English picture gets an English caption, a Swedish one Swedish). Mix audiences over the week (roughly 2 family posts to 1 au pair post, since families pay; but Spanish and Portuguese posts are mostly for au pairs), and don't reuse a picture posted in the last 3 weeks unless you must.
+${music ? 'Reels get music from Instagram\'s licensed library: for each Reel set music_query to 2 to 5 English words for the mood and genre that fit it (for example "upbeat acoustic pop", "warm piano feel good", "playful indie"); a matching track is found and attached. For everything else leave music_query "".' : 'Leave music_query "".'}
+Drive engagement: open each caption with a hook of at most 8 words that stops the scroll, and end feed captions and Reels with an easy question or prompt people want to answer in the comments (before the link). Instagram captions end with 3 to 6 relevant hashtags. Use the best-performing angles, media, languages and formats below more often, and the weakest less; a library item that did well can be reused after 3 weeks with a fresh caption.
 Each Facebook caption ends with this link on its own line: {link} (it is replaced with a tracked link per post; write it exactly as {link}).
 Recently posted (newest first, don't repeat the angle): ${recent.length ? recent.map((r) => `${r.date} ${r.image}: ${r.theme}`).join('; ') : 'nothing yet'}.
 Live numbers: ${stats}
 What brought sign-ups from earlier posts: ${sources || 'no data yet'}
+What performed best and worst (score = likes + 2 × comments + 3 × shares + 3 × saves, plus 10 per sign-up; reach and views where Instagram gives them):
+${performance || 'no results yet'}
 ${notes ? `Badji's notes for the agent: ${notes}` : ''}
 ${playbook ? `Your playbook, lessons from earlier weeks (follow them; Badji's notes win if they disagree):\n${playbook}` : ''}
 For "theme", one short line on the angle (in English).` });
@@ -163,6 +176,14 @@ Pick the photo that best feels like a real, warm moment of family life, childcar
         messages: [{ role: 'user', content }], output_config: { effort: 'low', format: { type: 'json_schema', schema: PICK_SCHEMA } } });
       return JSON.parse(res.content.filter((b) => b.type === 'text').map((b) => b.text).join(''));
     },
+    /** Picks the music for a Reel from what Instagram offers, or none if nothing fits. */
+    async pickMusic({ tracks, theme, caption, audience, seconds }) {
+      return ask({ system: 'You choose music for PairMundo\'s Instagram Reels. PairMundo is an app where au pairs and host families find each other: warm, trustworthy, upbeat, family-friendly.',
+        format: MUSIC_SCHEMA, effort: 'low', maxTokens: 2000, user: `The Reel (${seconds || 'about 20'} seconds, for ${audience === 'aupair' ? 'au pairs' : audience === 'family' ? 'host families' : 'families and au pairs'}): ${theme}. Caption: ${String(caption || '').slice(0, 500)}
+Tracks Instagram offers (id | title | artist | length | trending now):
+${tracks.map((t) => `${t.id} | ${t.title} | ${t.artist} | ${t.duration_ms ? `${Math.round(t.duration_ms / 1000)} s` : '?'} | ${t.trending ? 'trending' : ''}`).join('\n')}
+Pick the one that fits the mood best. A trending track that fits beats a less popular one, since it helps reach. Avoid anything with explicit, sad, aggressive or romantic lyrics in the title, and anything that feels like an ad jingle. Answer with its id, or "" if none fits, and one line of reason.` });
+    },
     /** The weekly self-review: what worked, what Badji changed, and a new playbook for the weeks ahead. */
     async learn({ playbook, posts, edits, comments, slots, notes }) {
       return ask({ system: `You run PairMundo's own Facebook Page and Instagram account and you improve yourself every week. You review the results of your posts and the changes Badji made to your drafts, and you rewrite your playbook: the short list of lessons you follow when you write posts and answer comments.\n\n${facts({})}\n\n${VOICE}\n\n${REPLY_RULES}`,
@@ -180,7 +201,9 @@ Comments in the last 4 weeks: ${comments}
 
 Write the new playbook: at most 15 short, concrete rules (keep the old lessons that still hold, drop ones the data contradicts, add new ones). Only claim a pattern when the data supports it; with little data, say what to test next instead (for example "try more au pair posts on Sunday to compare"). Never put a fact, price or promise in the playbook that isn't in the facts.
 summary: 3 to 6 plain sentences to Badji on what worked, what didn't, what you changed in your playbook and what you'll test next week.
-slot_advice: if the results suggest better posting days or times, say which (one sentence), otherwise "".` });
+slot_advice: if the results suggest better posting days or times, say which (one sentence), otherwise "".
+retire_media: library keys (like "little-ones" or "reels/trust-en") that clearly underperform after being used at least twice, so they are no longer used; at most 3, usually none.
+slots: new posting times only when the data clearly supports a change, in the same format as now (for example "Tue 19:30, Thu 19:30, Sun 11:00"); posts, reels and stories each "" to keep them as they are. Keep about the same number of posts a week.` });
     },
   };
 }
@@ -202,12 +225,12 @@ const TAGS = { en: '#aupair #aupairlife #hostfamily #childcare #yearabroad', sv:
 /** Rules for when Claude isn't available: safe, and anything that needs judgement goes to Badji. */
 export const fallbackSocialBrain = {
   ai: false,
-  async planWeek({ slots, recent }) {
+  async planWeek({ slots, recent, library = usableLibrary() }) {
     const used = new Set(recent.slice(0, 12).map((r) => r.image));
     const pools = {};
-    for (const f of ['post', 'reel', 'story']) { const all = LIBRARY.filter((x) => x.format === f); pools[f] = [...all.filter((x) => !used.has(x.key)), ...all.filter((x) => used.has(x.key))]; }
+    for (const f of ['post', 'reel', 'story']) { const all = library.filter((x) => x.format === f); pools[f] = [...all.filter((x) => !used.has(x.key)), ...all.filter((x) => used.has(x.key))]; }
     const n = { post: 0, reel: 0, story: 0 };
-    return { posts: slots.map((slot) => {
+    return { posts: slots.filter((slot) => pools[slot.format || 'post'].length).map((slot) => {
       const f = slot.format || 'post'; const pool = pools[f]; const i = n[f]++;
       const pic = pool[i % pool.length];
       if (f === 'story') return { slot: slot.id, image: pic.key, lang: pic.lang, audience: pic.audience, theme: pic.shows, caption_facebook: '', caption_instagram: '', stock_query: '', headline: '', subline: '' };
@@ -218,12 +241,13 @@ export const fallbackSocialBrain = {
     }) };
   },
   async pickStock({ candidates }) { return { pick: candidates[0]?.id || '', reason: 'The first result.' }; },
+  async pickMusic({ tracks }) { const t = tracks.find((x) => x.trending) || tracks[0]; return { pick: t?.id || '', reason: 'The top trending track.' }; },
   async learn({ playbook, postRows = [] }) {
     // Without Claude: keep the playbook and note which pictures did best, by sign-ups then engagement.
     const top = [...postRows].sort((a, b) => (b.signups - a.signups) || (b.score - a.score)).slice(0, 3).filter((p) => p.signups || p.score);
     const lines = String(playbook || '').split('\n').filter((l) => l && !l.startsWith('Pictures that did best'));
     if (top.length) lines.push(`Pictures that did best lately: ${top.map((p) => p.image).join(', ')}. Use them or similar ones more often.`);
-    return { playbook: lines, summary: top.length ? `Best posts lately: ${top.map((p) => `${p.image} (${p.signups} sign-ups, ${p.score} reactions and comments)`).join('; ')}. With Claude connected I would also learn from your edits.` : 'Not enough results yet to learn from.', slot_advice: '' };
+    return { playbook: lines, summary: top.length ? `Best posts lately: ${top.map((p) => `${p.image} (${p.signups} sign-ups, ${p.score} reactions and comments)`).join('; ')}. With Claude connected I would also learn from your edits.` : 'Not enough results yet to learn from.', slot_advice: '', retire_media: [], slots: { posts: '', reels: '', stories: '' } };
   },
   async handleComment({ comment, channel }) {
     const t = comment.text.toLowerCase();

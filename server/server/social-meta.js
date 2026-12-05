@@ -43,6 +43,12 @@ export function createMeta({ pageId = process.env.META_PAGE_ID, pageToken = proc
     pageId, igUserId: igUserId || null,
     async verify() {
       const page = await call('GET', pageId, { fields: 'name' });
+      // A Page token answers "me" as the Page itself. A user token (the one in the Explorer's Access Token box) answers as
+      // a person, and Meta then refuses comments and posting, so say it plainly here instead of failing later.
+      const me = await call('GET', 'me', { fields: 'id' });
+      if (String(me.id) !== String(pageId)) {
+        throw new MetaError("META_PAGE_TOKEN is a user token, not the Page token. In the Graph API Explorer run me/accounts and copy the access_token shown next to the Page in the result.", { code: 190 });
+      }
       return { page: page.name, instagram: igUserId ? await igUsername() : null };
     },
     /** A feed post, Story or Reel on the Page. imageUrl (a JPEG, or an MP4 for a Reel) must be public: Meta downloads it. */
@@ -67,10 +73,12 @@ export function createMeta({ pageId = process.env.META_PAGE_ID, pageToken = proc
       return { id, url };
     },
     /** An Instagram feed post: make the container, wait until Meta has the picture, then publish it. */
-    async publishInstagram({ caption, imageUrl, format = 'post' }) {
+    async publishInstagram({ caption, imageUrl, format = 'post', audioId = null }) {
       if (!igUserId) throw new MetaError('Instagram is not connected: set META_IG_USER_ID.');
+      // A Reel can carry a track from Instagram's own licensed music (the Audio API): Meta wants it as a JSON string.
       const params = format === 'story' ? { media_type: 'STORIES', image_url: imageUrl }
-        : format === 'reel' ? { media_type: 'REELS', video_url: imageUrl, caption, share_to_feed: true } : { image_url: imageUrl, caption };
+        : format === 'reel' ? { media_type: 'REELS', video_url: imageUrl, caption, share_to_feed: true, ...(audioId ? { audio_configuration: JSON.stringify({ audio_id: String(audioId) }) } : {}) }
+          : { image_url: imageUrl, caption };
       const { id: creation } = await call('POST', `${igUserId}/media`, params);
       // Pictures are ready in seconds; videos can take a couple of minutes.
       for (let i = 0; i < (format === 'reel' ? 40 : 10); i++) {
@@ -114,11 +122,29 @@ export function createMeta({ pageId = process.env.META_PAGE_ID, pageToken = proc
       }
       return out;
     },
-    /** How a post did: reactions or likes, comments and shares. */
+    /**
+     * Music Instagram lets apps put on a Reel: tracks for a search, or what's trending now when there's no search.
+     * Only tracks cleared for third-party publishing come back, and the list depends on the account's country.
+     */
+    async searchMusic(query = '') {
+      if (!igUserId) return [];
+      const r = await call('GET', 'ig_audio', { audio_type: 'music', user_id: igUserId, ...(query ? { search_query: String(query).slice(0, 100) } : {}) });
+      return (r.audio || r.data || []).filter((a) => a.audio_id).map((a) => ({ id: String(a.audio_id), title: a.title || '', artist: a.display_artist || '',
+        duration_ms: a.duration_in_ms || null, trending: !query }));
+    },
+    /** How a post did: reactions or likes, comments and shares, and for Instagram also reach, saves and views. */
     async postMetrics(platform, id) {
       if (platform === 'instagram') {
         const r = await call('GET', id, { fields: 'like_count,comments_count' });
-        return { likes: r.like_count || 0, comments: r.comments_count || 0, shares: 0 };
+        const out = { likes: r.like_count || 0, comments: r.comments_count || 0, shares: 0 };
+        try {
+          const ins = await call('GET', `${id}/insights`, { metric: 'reach,saved,shares,views' });
+          for (const x of ins.data || []) {
+            const v = x.values?.[0]?.value ?? x.total_value?.value ?? 0;
+            if (x.name === 'reach') out.reach = v; else if (x.name === 'saved') out.saves = v; else if (x.name === 'shares') out.shares = v; else if (x.name === 'views') out.views = v;
+          }
+        } catch { /* insights need instagram_manage_insights; the counts above still work without it */ }
+        return out;
       }
       const r = await call('GET', id, { fields: 'reactions.summary(true).limit(0),comments.summary(true).limit(0),shares' });
       return { likes: r.reactions?.summary?.total_count || 0, comments: r.comments?.summary?.total_count || 0, shares: r.shares?.count || 0 };
