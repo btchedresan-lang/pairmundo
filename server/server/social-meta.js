@@ -43,6 +43,12 @@ export function createMeta({ pageId = process.env.META_PAGE_ID, pageToken = proc
     pageId, igUserId: igUserId || null,
     async verify() {
       const page = await call('GET', pageId, { fields: 'name' });
+      // A Page token answers "me" as the Page itself. A user token (the one in the Explorer's Access Token box) answers as
+      // a person, and Meta then refuses comments and posting, so say it plainly here instead of failing later.
+      const me = await call('GET', 'me', { fields: 'id' });
+      if (String(me.id) !== String(pageId)) {
+        throw new MetaError("META_PAGE_TOKEN is a user token, not the Page token. In the Graph API Explorer run me/accounts and copy the access_token shown next to the Page in the result.", { code: 190 });
+      }
       return { page: page.name, instagram: igUserId ? await igUsername() : null };
     },
     /** A feed post, Story or Reel on the Page. imageUrl (a JPEG, or an MP4 for a Reel) must be public: Meta downloads it. */
