@@ -28,8 +28,26 @@ export const LIBRARY = [
     ['already-answered', 'family', '"Everything you\'d ask, already answered": the questions families ask are in every au pair profile.'],
     ['your-profile', 'aupair', '"Fill in your answers. Get a profile like this." PairMundo turns an au pair\'s answers into a profile families love.'],
   ].flatMap(([key, audience, shows]) => [{ key: `${key}-en`, lang: 'en', audience, shows }, { key: `${key}-sv`, lang: 'sv', audience, shows: `${shows} (Swedish text on the picture)` }]),
-];
+].map((x) => ({ format: 'post', ...x }));
+// 9:16 pictures for Stories (public/media/social/stories). Stories have no caption: the picture says it all.
+const STORIES = [['references', 'family', 'References inside each au pair profile'], ['certificates', 'family', 'Certificate checks: first aid, CPR, languages'],
+  ['agreement', 'both', 'The au pair agreement and checklist, signed in the app'], ['video-calls', 'family', 'Meet on video before you decide'],
+  ['poster-profile', 'family', 'Every au pair gets a profile worth reading'], ['already-answered', 'family', "Everything you'd ask, already answered"],
+  ['your-profile', 'aupair', 'Fill in your answers, get a profile families love']]
+  .flatMap(([key, audience, shows]) => ['en', 'sv'].map((lang) => ({ key: `stories/${key}-${lang}`, format: 'story', lang, audience, shows: `${shows}${lang === 'sv' ? ' (Swedish)' : ''}` })));
+// Short vertical videos for Reels (public/media/social/reels), no sound.
+const REELS = [
+  { key: 'reels/trust-en', lang: 'en', audience: 'family', shows: '22 s: "Would you hand your keys to a stranger?" Then how PairMundo helps you really know your au pair: real references, certificates checked, video calls, the agreement signed together.' },
+  { key: 'reels/grand-au-pair-en', lang: 'en', audience: 'family', shows: '25 s, retro video-game style: "Choose your player", the family and the au pair, "Grand Au Pair, family edition", "14 free days" badge. Fun and playful.' },
+  { key: 'reels/features-en', lang: 'en', audience: 'family', shows: '14 s slideshow of the safety features: references, certificates, the agreement and video calls.' },
+  { key: 'reels/features-sv', lang: 'sv', audience: 'family', shows: '14 s slideshow of the safety features, Swedish text: references, certificates, the agreement and video calls.' },
+  { key: 'reels/profiles-en', lang: 'en', audience: 'both', shows: '10 s slideshow of the au pair profile: a profile worth reading, everything already answered, fill in your answers.' },
+  { key: 'reels/profiles-sv', lang: 'sv', audience: 'both', shows: '10 s slideshow of the au pair profile, Swedish text.' },
+].map((x) => ({ format: 'reel', ...x }));
+LIBRARY.push(...STORIES, ...REELS);
 export const LIBRARY_KEYS = LIBRARY.map((x) => x.key);
+/** The file for a library key: Reels are .mp4, everything else .jpg. */
+export const mediaFile = (key) => `${key}.${key.startsWith('reels/') ? 'mp4' : 'jpg'}`;
 
 /** The facts the agent may state in public. Change them here and every post and reply after that uses them. */
 export const facts = ({ trialDays = 0, apps = 'the web at pairmundo.com' } = {}) => `PairMundo (pairmundo.com) is an app where au pairs and host families from around the world find each other. It is an app, not an agency.
@@ -47,7 +65,9 @@ export const VOICE = `Voice for posts:
 - Write in the language given. Swedish posts are natural Swedish, not translated English.
 - Facebook caption: ends with the link given, on its own line after a 👉. Instagram caption: no link (Instagram doesn't make them clickable): say "Link in bio" (Swedish: "Länk i bion"), then a blank line and 4 to 7 relevant hashtags (#aupair #aupairlife #hostfamily, plus local ones like #aupairsverige only if they are real, common tags).
 - Use only the facts given. Numbers about members only from the live numbers given, and only if they sound good; never invent a number, quote, testimonial, date or feature. Never promise a visa or permit.
-- Never sign posts with a name.`;
+- Never sign posts with a name.
+- Reels: the first line is a hook that makes people stop scrolling; the caption can be shorter (20 to 80 words). Same link and hashtag rules.
+- Stories have no caption (only the picture shows), so leave both captions "" and only fill "theme".`;
 
 export const REPLY_RULES = `How to answer comments on PairMundo's own Facebook Page and Instagram posts:
 - Answer as PairMundo ("we"), friendly and short: 1 to 3 sentences, in the language they wrote in, at most one emoji. Use their first name on Facebook when natural; on Instagram you may start with @username.
@@ -57,11 +77,17 @@ export const REPLY_RULES = `How to answer comments on PairMundo's own Facebook P
 - Spam, scams, crypto, adult content, fake giveaways, insults with nothing to answer, or someone posting their own phone number or email for strangers to contact: action "hide", no reply.
 - Escalate to Badji (action "escalate", with a suggested reply he can post or change) when: a complaint or bad experience, a safety worry or a report about a member, anything about visas, permits, contracts, law, taxes or data protection (GDPR), press, investors, agencies or businesses wanting to partner, an argument, a question the facts don't clearly cover, anyone who sincerely asks if they are talking to a bot, or anything you're unsure about.
 - "ignore" for comments that need nothing (a lone emoji in a thread we already answered, people talking to each other).
-- Never invent a fact, price, date, number or promise. Never argue. Never ask for personal details in public; invite them to write to hello@pairmundo.com instead.`;
+- Never invent a fact, price, date, number or promise. Never argue. Never ask for personal details in public; invite them to write to hello@pairmundo.com instead.
+
+Private messages (DMs on Messenger or Instagram) follow the same rules, with these differences:
+- It's a private chat, so be a little warmer and more complete: up to 5 short sentences, and you may give the link pairmundo.com directly.
+- Spam or scams in DMs: action "ignore" (DMs can't be hidden).
+- Never ask for passwords, ID documents, card details or other sensitive data. For account problems, payments or anything personal: escalate to Badji.
+- Someone who wants to work with us (agency, school, employer, influencer, press): escalate to Badji with a friendly holding reply he can send.`;
 
 const schema = (properties) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
 const s = { type: 'string' };
-const PLAN_SCHEMA = schema({ posts: { type: 'array', items: schema({ slot: s, image: { type: 'string', enum: LIBRARY_KEYS }, lang: { type: 'string', enum: ['en', 'sv'] },
+const PLAN_SCHEMA = () => schema({ posts: { type: 'array', items: schema({ slot: s, image: { type: 'string', enum: LIBRARY_KEYS }, lang: { type: 'string', enum: ['en', 'sv'] },
   audience: { type: 'string', enum: ['family', 'aupair', 'both'] }, theme: s, caption_facebook: s, caption_instagram: s }) } });
 const LEARN_SCHEMA = schema({ playbook: { type: 'array', items: s }, summary: s, slot_advice: s });
 const COMMENT_SCHEMA = schema({
@@ -87,9 +113,9 @@ export function createSocialBrain({ client } = {}) {
     ai: true,
     async planWeek({ slots, recent, stats, sources, notes, trialDays, apps, playbook }) {
       return ask({ system: `You run PairMundo's own Facebook Page and Instagram account: you plan and write the posts. Badji, the co-founder, approves or lets you publish.\n\n${facts({ trialDays, apps })}\n\n${VOICE}`,
-        format: PLAN_SCHEMA, effort: 'medium', user: `Plan one post for each of these slots (keep each slot's id exactly): ${slots.map((x) => `${x.id} (${x.label})`).join('; ')}.
-Pictures you can use (key, language on the picture, audience, what it shows):
-${LIBRARY.map((x) => `- ${x.key} [${x.lang}, ${x.audience}]: ${x.shows}`).join('\n')}
+        format: PLAN_SCHEMA(), effort: 'medium', user: `Plan one item for each of these slots (keep each slot's id exactly). Each slot has a format: a feed post, a Reel or a Story, and must use media of that format: ${slots.map((x) => `${x.id} (${x.label}, ${x.format || 'post'})`).join('; ')}.
+Media you can use (key, format, language on it, audience, what it shows):
+${LIBRARY.map((x) => `- ${x.key} [${x.format}, ${x.lang}, ${x.audience}]: ${x.shows}`).join('\n')}
 The picture and the caption must fit together: the caption's language must match the picture's text (a Swedish picture gets a Swedish caption). Mix audiences over the week (roughly 2 family posts to 1 au pair post, since families pay), mix English and Swedish (most families we target are in Sweden; expats read English; au pairs read English), and don't reuse a picture posted in the last 3 weeks unless you must.
 Each Facebook caption ends with this link on its own line: {link} (it is replaced with a tracked link per post; write it exactly as {link}).
 Recently posted (newest first, don't repeat the angle): ${recent.length ? recent.map((r) => `${r.date} ${r.image}: ${r.theme}`).join('; ') : 'nothing yet'}.
@@ -99,11 +125,11 @@ ${notes ? `Badji's notes for the agent: ${notes}` : ''}
 ${playbook ? `Your playbook, lessons from earlier weeks (follow them; Badji's notes win if they disagree):\n${playbook}` : ''}
 For "theme", one short line on the angle (in English).` });
     },
-    async handleComment({ comment, post, earlier, trialDays, apps, notes, playbook }) {
+    async handleComment({ comment, post, earlier, trialDays, apps, notes, playbook, channel = 'comment' }) {
       return ask({ system: `You look after the comments on PairMundo's own Facebook Page and Instagram account.\n\n${facts({ trialDays, apps })}\n\n${REPLY_RULES}${notes ? `\n\nBadji's notes: ${notes}` : ''}${playbook ? `\n\nYour playbook, lessons from earlier weeks:\n${playbook}` : ''}`,
-        format: COMMENT_SCHEMA, effort: 'medium', maxTokens: 4000, user: `Platform: ${comment.platform}.
-The post they commented on: ${String(post || '').slice(0, 1200) || '(no caption)'}
-${earlier ? `Earlier in this comment thread, oldest first:\n${earlier}\n` : ''}New comment from ${comment.author}: ${comment.text}
+        format: COMMENT_SCHEMA, effort: 'medium', maxTokens: 4000, user: `${channel === 'dm' ? `A private message (DM) on ${comment.platform === 'messenger' ? 'Messenger' : 'Instagram'}.` : `A comment on ${comment.platform}.
+The post they commented on: ${String(post || '').slice(0, 1200) || '(no caption)'}`}
+${earlier ? `Earlier in this ${channel === 'dm' ? 'conversation' : 'comment thread'}, oldest first:\n${earlier}\n` : ''}New ${channel === 'dm' ? 'message' : 'comment'} from ${comment.author}: ${comment.text}
 
 Decide what to do. reply_text is the reply (for "escalate", the reply you suggest Badji posts; for "hide" and "ignore", ""). summary: one line in English on what they said. reason: one line in English on why this action.` });
     },
@@ -148,9 +174,13 @@ export const fallbackSocialBrain = {
   ai: false,
   async planWeek({ slots, recent }) {
     const used = new Set(recent.slice(0, 12).map((r) => r.image));
-    const pool = [...LIBRARY.filter((x) => !used.has(x.key)), ...LIBRARY.filter((x) => used.has(x.key))];
-    return { posts: slots.map((slot, i) => {
+    const pools = {};
+    for (const f of ['post', 'reel', 'story']) { const all = LIBRARY.filter((x) => x.format === f); pools[f] = [...all.filter((x) => !used.has(x.key)), ...all.filter((x) => used.has(x.key))]; }
+    const n = { post: 0, reel: 0, story: 0 };
+    return { posts: slots.map((slot) => {
+      const f = slot.format || 'post'; const pool = pools[f]; const i = n[f]++;
       const pic = pool[i % pool.length];
+      if (f === 'story') return { slot: slot.id, image: pic.key, lang: pic.lang, audience: pic.audience, theme: pic.shows, caption_facebook: '', caption_instagram: '' };
       const lines = TEMPLATES[pic.audience][pic.lang];
       const body = lines[(recent.length + i) % lines.length];
       return { slot: slot.id, image: pic.key, lang: pic.lang, audience: pic.audience, theme: pic.shows.split(':')[0],
@@ -164,8 +194,9 @@ export const fallbackSocialBrain = {
     if (top.length) lines.push(`Pictures that did best lately: ${top.map((p) => p.image).join(', ')}. Use them or similar ones more often.`);
     return { playbook: lines, summary: top.length ? `Best posts lately: ${top.map((p) => `${p.image} (${p.signups} sign-ups, ${p.score} reactions and comments)`).join('; ')}. With Claude connected I would also learn from your edits.` : 'Not enough results yet to learn from.', slot_advice: '' };
   },
-  async handleComment({ comment }) {
+  async handleComment({ comment, channel }) {
     const t = comment.text.toLowerCase();
+    if (channel === 'dm') return { category: 'other', summary: comment.text.slice(0, 120), action: 'escalate', reply_text: '', reason: 'Claude is not connected (ANTHROPIC_API_KEY), so messages need you.' };
     if (/(https?:\/\/|www\.)\S+/.test(t) && /(crypto|bitcoin|forex|invest|earn \$|dm me|whatsapp|telegram|onlyfans|giveaway)/.test(t)) {
       return { category: 'spam', summary: 'Looks like spam.', action: 'hide', reply_text: '', reason: 'A link with spam words.' };
     }

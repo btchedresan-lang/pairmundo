@@ -4,7 +4,7 @@
 //   META_PAGE_ID       the Facebook Page's ID (Page → About → Page transparency, or Graph API Explorer)
 //   META_PAGE_TOKEN    a long-lived Page access token with pages_manage_posts, pages_manage_engagement,
 //                      pages_read_engagement, pages_read_user_engagement, and for Instagram instagram_basic,
-//                      instagram_content_publish and instagram_manage_comments
+//                      instagram_content_publish and instagram_manage_comments; for DMs also pages_messaging and instagram_manage_messages
 //   META_IG_USER_ID    the Instagram professional account linked to the Page (optional: Facebook only without it)
 //   META_GRAPH_VERSION the Graph API version, v25.0 unless set
 //
@@ -45,8 +45,21 @@ export function createMeta({ pageId = process.env.META_PAGE_ID, pageToken = proc
       const page = await call('GET', pageId, { fields: 'name' });
       return { page: page.name, instagram: igUserId ? await igUsername() : null };
     },
-    /** A photo post on the Page. imageUrl must be public: Meta downloads it. */
-    async publishFacebook({ caption, imageUrl }) {
+    /** A feed post, Story or Reel on the Page. imageUrl (a JPEG, or an MP4 for a Reel) must be public: Meta downloads it. */
+    async publishFacebook({ caption, imageUrl, format = 'post' }) {
+      if (format === 'story') {
+        const { id: photo } = await call('POST', `${pageId}/photos`, { url: imageUrl, published: false });
+        const r = await call('POST', `${pageId}/photo_stories`, { photo_id: photo });
+        return { id: r.post_id || photo, url: null };
+      }
+      if (format === 'reel') {
+        const { video_id: video } = await call('POST', `${pageId}/video_reels`, { upload_phase: 'start' });
+        const up = await fetchImpl(`https://rupload.facebook.com/video-upload/${version}/${video}`, { method: 'POST', headers: { Authorization: `OAuth ${pageToken}`, file_url: imageUrl } });
+        let upData = null; try { upData = await up.json(); } catch { /* not JSON */ }
+        if (!up.ok || upData?.error) throw new MetaError(upData?.error?.message || `The Reel upload failed (${up.status}).`, { code: upData?.error?.code ?? null, status: up.status });
+        await call('POST', `${pageId}/video_reels`, { upload_phase: 'finish', video_id: video, video_state: 'PUBLISHED', description: caption });
+        return { id: video, url: `https://www.facebook.com/reel/${video}` };
+      }
       const r = await call('POST', `${pageId}/photos`, { url: imageUrl, message: caption, published: true });
       const id = r.post_id || r.id;
       let url = null;
@@ -54,14 +67,17 @@ export function createMeta({ pageId = process.env.META_PAGE_ID, pageToken = proc
       return { id, url };
     },
     /** An Instagram feed post: make the container, wait until Meta has the picture, then publish it. */
-    async publishInstagram({ caption, imageUrl }) {
+    async publishInstagram({ caption, imageUrl, format = 'post' }) {
       if (!igUserId) throw new MetaError('Instagram is not connected: set META_IG_USER_ID.');
-      const { id: creation } = await call('POST', `${igUserId}/media`, { image_url: imageUrl, caption });
-      for (let i = 0; i < 10; i++) {
+      const params = format === 'story' ? { media_type: 'STORIES', image_url: imageUrl }
+        : format === 'reel' ? { media_type: 'REELS', video_url: imageUrl, caption, share_to_feed: true } : { image_url: imageUrl, caption };
+      const { id: creation } = await call('POST', `${igUserId}/media`, params);
+      // Pictures are ready in seconds; videos can take a couple of minutes.
+      for (let i = 0; i < (format === 'reel' ? 40 : 10); i++) {
         const { status_code: s } = await call('GET', creation, { fields: 'status_code' });
         if (s === 'FINISHED' || !s) break;
         if (s === 'ERROR' || s === 'EXPIRED') throw new MetaError(`Instagram couldn't use the picture (${s}).`);
-        await sleep(3000);
+        await sleep(format === 'reel' ? 5000 : 3000);
       }
       const { id } = await call('POST', `${igUserId}/media_publish`, { creation_id: creation });
       let url = null;
@@ -106,6 +122,26 @@ export function createMeta({ pageId = process.env.META_PAGE_ID, pageToken = proc
       }
       const r = await call('GET', id, { fields: 'reactions.summary(true).limit(0),comments.summary(true).limit(0),shares' });
       return { likes: r.reactions?.summary?.total_count || 0, comments: r.comments?.summary?.total_count || 0, shares: r.shares?.count || 0 };
+    },
+    /** New private messages on Messenger and Instagram, leaving out the Page's own. */
+    async directMessages() {
+      const out = [];
+      for (const platform of igUserId ? ['messenger', 'instagram'] : ['messenger']) {
+        const r = await call('GET', `${pageId}/conversations`, { platform, limit: 20, fields: 'id,updated_time,messages.limit(5){id,message,from,created_time}' });
+        for (const conv of r.data || []) {
+          for (const m of conv.messages?.data || []) {
+            const from = m.from || {};
+            if (!m.message || from.id === pageId || (igUserId && from.id === igUserId)) continue;
+            out.push({ platform, kind: 'dm', id: m.id, thread_id: conv.id, author: from.name || from.username || 'Someone', author_id: from.id || null, text: m.message, at: m.created_time });
+          }
+        }
+      }
+      return out;
+    },
+    /** A reply in a private conversation. Meta only allows it within 24 hours of their last message. */
+    async sendMessage(recipientId, text) {
+      const r = await call('POST', `${pageId}/messages`, { recipient: JSON.stringify({ id: recipientId }), messaging_type: 'RESPONSE', message: JSON.stringify({ text }) });
+      return { id: r.message_id || null };
     },
     async reply(platform, commentId, message) {
       const r = platform === 'instagram' ? await call('POST', `${commentId}/replies`, { message }) : await call('POST', `${commentId}/comments`, { message });

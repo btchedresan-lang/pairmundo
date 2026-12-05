@@ -3211,7 +3211,7 @@ const ADMIN_MENU = [
     ['partners', '🧩', 'Partner offers', 'Offers shown on the placement checklist.'],
     ['referrals', '🔁', 'Referrals', 'People sent to a partner agency for help.'],
     ['affiliations', '🏅', 'Affiliations', 'Memberships agencies say they have.', null, null, 'agency_network']]],
-  ['Marketing', [['social', '📱', 'Social agent', 'Your social media agent. It plans and publishes posts on the Facebook Page and Instagram and answers comments in each person\'s language. Complaints, safety, legal and press come to you.', 'social_waiting']]],
+  ['Marketing', [['social', '📱', 'Social agent', 'Posts on your Facebook Page and Instagram, answers comments and learns every week. Anything sensitive comes to you.', 'social_waiting']]],
   ['Community', [['community', '🌍', 'Community Managers', 'Managers, their events, costs and monthly pay.'],
     ['meetups', '📍', 'Meetups', 'Meetups members and agencies host on Nearby.']]],
   ['Program', [['placements', '🧳', 'Placements', 'Every placement on the platform.'],
@@ -3379,112 +3379,163 @@ async function adminOutreach(head, part) {
 }
 
 // ---------- the social agent (server/social-agent.js) ----------
-const SOC_TABS = [['today', 'Needs you'], ['posts', 'Posts'], ['comments', 'Comments'], ['library', 'Pictures'], ['settings', 'Settings']];
-const SOC_MODE = { approval: 'asks your OK before every post and reply', auto: 'is running on its own', paused: 'is paused' };
-const SOC_STATUS = { draft: 'Waiting for your OK', queued: 'Approved', published: 'Posted', partial: 'Partly posted', failed: 'Failed', skipped: 'Skipped', held: 'Needs you', sent: 'Answered', hidden: 'Hidden', ignored: 'No answer needed' };
+// Kept deliberately calm: each card shows what will go out and one obvious button; editing opens only when asked.
+const SOC_TABS = [['today', 'Needs you'], ['posts', 'Posts'], ['comments', 'Comments & DMs'], ['settings', 'Settings']];
+const SOC_FORMAT = { post: 'Post', reel: '🎬 Reel', story: '⏱️ Story' };
+const SOC_STATUS = { draft: ['Needs your OK', 'warn'], queued: ['Scheduled', 'ok'], published: ['Posted', 'ok'], partial: ['Partly posted', 'warn'], failed: ['Failed', 'warn'],
+  skipped: ['Skipped', ''], held: ['Needs you', 'warn'], sent: ['Answered', 'ok'], hidden: ['Hidden', ''], ignored: ['No answer needed', ''] };
+const SOC_AUDIENCE = { family: 'For families', aupair: 'For au pairs', both: 'For everyone' };
 const homeLocal = (isoTime) => new Date(isoTime).toLocaleString('sv-SE', { timeZone: 'Europe/Stockholm', hour12: false }).slice(0, 16).replace(' ', 'T');
+const socMedia = (src, style) => (/\.mp4(\?|$)/i.test(src) ? `<video src="${esc(src)}#t=1" muted playsinline preload="metadata" style="${style}"></video>` : `<img src="${esc(src)}" alt="" style="${style}">`);
+const socChip = (st) => { const [t, c] = SOC_STATUS[st] || [st, '']; return `<span class="chip ${c}">${esc(t)}</span>`; };
 async function adminSocial(head, part) {
   const s = await api('/admin/social');
   const sub = SOC_TABS.some(([k]) => k === part) ? part : 'today';
-  const count = { today: s.waiting.total };
-  const tabs = `<nav class="subtabs" aria-label="${esc(s.name)}">${SOC_TABS.map(([k, label]) => `<a href="#/admin/social${k === 'today' ? '' : `/${k}`}" class="${k === sub ? 'active' : ''}">${label}${count[k] ? ` <span class="badge">${count[k]}</span>` : ''}</a>`).join('')}</nav>`;
-  const metaLine = s.meta ? `Page ${esc(s.meta.checked?.page || s.meta.page_id)}${s.meta.instagram ? ` + Instagram${s.meta.checked?.instagram ? ` @${esc(s.meta.checked.instagram)}` : ''}` : ' (Instagram not linked)'}` : 'Not connected: posts are drafts to copy and post by hand';
-  const status = `<section class="admin-section"><div class="card"><div class="spread"><h2 style="margin:0">${s.mode === 'paused' ? '⏸️' : s.mode === 'auto' ? '🟢' : '🟡'} ${esc(s.name)} ${SOC_MODE[s.mode]}</h2>
-      <div class="row" style="gap:6px;flex-wrap:wrap">${s.mode === 'paused' ? '<button class="btn sm" data-mode="resume">Resume</button>' : ''}${['approval', 'auto', 'paused'].filter((x) => x !== s.mode && !(s.mode === 'paused' && x === s.mode_before_pause)).map((x) => `<button class="btn ${x === 'paused' ? 'ghost' : 'secondary'} sm" data-mode="${x}">${{ approval: 'Approve every post and reply', auto: 'Let it run on its own', paused: 'Pause' }[x]}</button>`).join('')}</div></div>
-      ${s.paused_reason ? `<p><strong>Why it paused:</strong> ${esc(s.paused_reason)}</p>` : ''}
-      <div class="kpi-row" style="margin:12px 0 0">
-        <div class="kpi ${s.meta ? 'clear' : 'attention'}"><div class="kpi-label">Facebook and Instagram</div><div class="small">${metaLine}</div></div>
-        <div class="kpi ${s.ai ? 'clear' : 'attention'}"><div class="kpi-label">Writing and replies</div><div class="small">${s.ai ? 'Claude is on' : 'Templates only: set ANTHROPIC_API_KEY'}</div></div>
-        <a class="kpi ${s.waiting.total ? 'attention' : 'clear'}" href="#/admin/social"><div class="kpi-label">Needs you</div><div class="kpi-num">${s.waiting.total}</div></a>
-        <div class="kpi"><div class="kpi-label">Posts planned</div><div class="kpi-num">${s.upcoming.length}</div></div></div></div></section>`;
-  const thumb = (p) => `<a href="${esc(p.image_url)}" target="_blank"><img src="${esc(p.image_url)}" alt="" style="width:120px;border-radius:10px;display:block"></a>`;
-  const postCard = (p, edit = true) => `<div class="card" data-post="${p.id}"><div class="row" style="gap:14px;align-items:flex-start">${thumb(p)}<div style="flex:1;min-width:0">
-      <div class="spread"><div><strong>${esc(p.when)}</strong> · ${esc(p.theme || '')} <span class="muted small">${esc(p.audience || '')} · ${esc((p.lang || '').toUpperCase())}${p.origin === 'admin' ? ' · yours' : ''}</span></div>
-        <span class="chip ${['draft', 'failed', 'partial'].includes(p.status) ? 'warn' : ''}">${SOC_STATUS[p.status] || esc(p.status)}</span></div>
-      ${p.error ? `<p class="small">Error: ${esc(p.error)}</p>` : ''}${p.reason ? `<p class="small muted">${esc(p.reason)}</p>` : ''}
-      ${edit ? `<div class="form-grid"><div class="field"><label>Facebook caption <span class="muted small">({link} becomes the tracked link)</span></label><textarea data-f="caption_fb" rows="7">${esc(p.caption_fb || '')}</textarea></div>
-        <div class="field"><label>Instagram caption</label><textarea data-f="caption_ig" rows="7">${esc(p.caption_ig || '')}</textarea></div>
-        <div class="field"><label>Picture</label><select data-f="image">${s.library.some((x) => x.key === p.image) ? '' : `<option value="${esc(p.image)}" selected>${esc(p.image)}</option>`}${s.library.map((x) => `<option value="${esc(x.key)}" ${x.key === p.image ? 'selected' : ''}>${esc(x.key)}</option>`).join('')}</select></div>
-        <div class="field"><label>When (Stockholm time)</label><input data-f="planned_for" type="datetime-local" value="${homeLocal(p.planned_for)}"></div></div>
-      <div class="row" style="gap:6px;flex-wrap:wrap">${p.status === 'draft' || p.status === 'failed' ? '<button class="btn sm" data-pact="approve">Approve</button>' : ''}<button class="btn ghost sm" data-pact="save">Save changes</button>
-        ${s.meta ? '<button class="btn ghost sm" data-pact="publish">Post now</button>' : '<button class="btn ghost sm" data-copyfb>Copy Facebook text</button><button class="btn ghost sm" data-copyig>Copy Instagram text</button><button class="btn ghost sm" data-pact="posted_by_hand">I posted it</button>'}
-        <button class="btn ghost sm" data-pact="skip">Don't post</button></div>`
-      : `<details><summary class="small">Captions</summary><pre style="white-space:pre-wrap" class="small">${esc(p.caption_fb_final || '')}</pre><pre style="white-space:pre-wrap" class="small">${esc(p.caption_ig || '')}</pre></details>
-        <p class="small">${p.fb_url ? `<a href="${esc(p.fb_url)}" target="_blank">On Facebook</a> · ` : ''}${p.ig_url ? `<a href="${esc(p.ig_url)}" target="_blank">On Instagram</a> · ` : ''}${['facebook', 'instagram'].filter((k) => p.metrics?.[k]).map((k) => `${k === 'facebook' ? '📘' : '📸'} ${p.metrics[k].likes} ❤️ ${p.metrics[k].comments} 💬${k === 'facebook' ? ` ${p.metrics[k].shares} 🔁` : ''} · `).join('')}${p.signups != null ? `${p.signups} sign-up${p.signups === 1 ? '' : 's'} from its link` : ''}</p>`}
-    </div></div></div>`;
-  const where = (c) => `${c.platform === 'instagram' ? '📸 Instagram' : '📘 Facebook'} · <strong>${esc(c.author || '')}</strong>${c.post_url ? ` · <a href="${esc(c.post_url)}" target="_blank">the post</a>` : ''}`;
-  const commentCard = (c) => `<div class="card" data-com="${c.id}"><div class="spread"><div>${where(c)} <span class="muted small">${esc(c.category || '')}</span></div><span class="chip ${c.status !== 'draft' ? 'warn' : ''}">${SOC_STATUS[c.status] || esc(c.status)}</span></div>
-      <blockquote style="margin:8px 0;padding-left:10px;border-left:3px solid #d0d6f2">${esc(c.text)}</blockquote>
-      ${c.reason ? `<p class="small"><strong>${c.status === 'held' ? "Why it's yours" : 'Why'}:</strong> ${esc(c.reason)}</p>` : ''}${c.error ? `<p class="small">Error: ${esc(c.error)}</p>` : ''}
-      ${c.action === 'hide' && c.status === 'draft' ? '<p class="small">It suggests hiding this comment.</p>' : `<div class="field"><label>${c.status === 'held' ? 'Suggested reply' : 'Reply'}</label><textarea data-f="reply_text" rows="3">${esc(c.reply_text || '')}</textarea></div>`}
-      <div class="row" style="gap:6px;flex-wrap:wrap">${c.action === 'hide' && c.status === 'draft' ? '<button class="btn sm" data-cact="hide">Hide it</button><button class="btn ghost sm" data-cact="skip">Leave it</button>'
-        : `<button class="btn sm" data-cact="send">Reply now</button><button class="btn ghost sm" data-cact="save">Save</button><button class="btn ghost sm" data-cact="hide">Hide comment</button>
-        <button class="btn ghost sm" data-cact="handled">I answered myself</button><button class="btn ghost sm" data-cact="skip">No reply</button>`}</div></div>`;
-  const heldC = s.comments_waiting.filter((c) => c.status === 'held'); const draftC = s.comments_waiting.filter((c) => c.status !== 'held');
+  const tabs = `<nav class="subtabs" aria-label="${esc(s.name)}">${SOC_TABS.map(([k, label]) => `<a href="#/admin/social${k === 'today' ? '' : `/${k}`}" class="${k === sub ? 'active' : ''}">${label}${k === 'today' && s.waiting.total ? ` <span class="badge">${s.waiting.total}</span>` : ''}</a>`).join('')}</nav>`;
+
+  // One status line, and a short setup list only while something is missing.
+  const modeText = { approval: '🟡 Asks your OK before anything goes out', auto: '🟢 Running on its own', paused: '⏸️ Paused' }[s.mode];
+  const modeBtns = s.mode === 'paused' ? '<button class="btn sm" data-mode="resume">Resume</button>'
+    : `${s.mode === 'approval' ? '<button class="btn secondary sm" data-mode="auto">Let it run on its own</button>' : '<button class="btn secondary sm" data-mode="approval">Ask me first</button>'}<button class="btn ghost sm" data-mode="paused">Pause</button>`;
+  const setup = [!s.meta && 'Connect Facebook and Instagram so it can post and answer by itself (DEPLOY.md, "Social agent"). Until then, copy its posts by hand.',
+    !s.ai && 'Add ANTHROPIC_API_KEY on Render so it writes with Claude and answers comments. Until then it uses templates.'].filter(Boolean);
+  const top = `<section class="admin-section"><div class="card"><div class="spread"><div><strong>${modeText}</strong>
+      <div class="muted small">${s.meta ? `Connected to ${esc(s.meta.checked?.page || 'the Facebook Page')}${s.meta.instagram ? ` and Instagram${s.meta.checked?.instagram ? ` @${esc(s.meta.checked.instagram)}` : ''}` : ''}` : 'Not connected to Facebook and Instagram yet'} · ${s.upcoming.length} post${s.upcoming.length === 1 ? '' : 's'} planned</div></div>
+      <div class="row" style="gap:6px">${modeBtns}</div></div>
+      ${s.paused_reason ? `<p class="small" style="margin:10px 0 0"><strong>Why it paused:</strong> ${esc(s.paused_reason)}</p>` : ''}
+      ${setup.length ? `<div class="alert info small" style="margin:12px 0 0"><strong>To finish setting up</strong><ul style="margin:4px 0 0;padding-left:18px">${setup.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}</div></section>`;
+
+  const byId = Object.fromEntries([...s.upcoming, ...s.past].map((p) => [String(p.id), p]));
+  const preview = (t) => esc(String(t || '').length > 260 ? `${String(t).slice(0, 260).trim()}…` : t || '');
+  const libOptions = (cur) => `${s.library.some((x) => x.key === cur) ? '' : `<option value="${esc(cur)}" selected>${esc(cur)}</option>`}${['post', 'reel', 'story'].map((f) => `<optgroup label="${{ post: 'Feed pictures', reel: 'Reels', story: 'Stories' }[f]}">${s.library.filter((x) => x.format === f).map((x) => `<option value="${esc(x.key)}" ${x.key === cur ? 'selected' : ''}>${esc(x.key.replace(/^(reels|stories)\//, ''))}</option>`).join('')}</optgroup>`).join('')}`;
+  const postCard = (p) => `<div class="card" data-post="${p.id}" style="padding:16px">
+    <div class="row" style="gap:16px;align-items:flex-start;flex-wrap:nowrap">
+      <div data-thumb style="flex:none;cursor:pointer">${socMedia(p.thumb, `width:96px;height:${p.format === 'post' ? 120 : 170}px;object-fit:cover;border-radius:10px;display:block`)}</div>
+      <div style="flex:1;min-width:0">
+        <div class="spread"><strong>${esc(p.when)}</strong>${socChip(p.status)}</div>
+        <div class="muted small">${p.format !== 'post' ? `<strong>${SOC_FORMAT[p.format]}</strong> · ` : ''}${SOC_AUDIENCE[p.audience] || 'Your own post'} · ${p.lang === 'sv' ? 'Swedish' : 'English'}${p.theme ? ` · ${esc(p.theme)}` : ''}</div>
+        ${p.format === 'story' ? '<p class="small muted" style="margin:8px 0">A Story shows only the picture, for 24 hours, on Facebook and Instagram.</p>' : `<p class="small" style="white-space:pre-wrap;margin:8px 0">${preview(String(p.caption_fb || '').replaceAll('{link}', '🔗 its tracked link'))}</p>`}
+        ${p.error ? `<p class="small" style="color:var(--warn)">${esc(p.error)}</p>` : ''}
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          ${['draft', 'failed'].includes(p.status) ? '<button class="btn sm" data-pact="approve">Approve</button>' : ''}
+          <button class="btn ghost sm" data-edit>Edit</button>
+          ${s.meta ? '' : '<button class="btn ghost sm" data-byhand>Post by hand</button>'}
+          <button class="btn ghost sm" data-pact="skip">Don't post</button></div>
+        ${s.meta ? '' : `<div data-handrow hidden><div class="row small" style="gap:6px;margin-top:8px;align-items:center"><span class="muted">1.</span>${p.format === 'story' ? '' : '<button class="btn ghost sm" data-copy="fb">Copy Facebook text</button><button class="btn ghost sm" data-copy="ig">Copy Instagram text</button>'}
+          <a class="btn ghost sm" href="${esc(p.thumb)}" download>Save ${p.format === 'reel' ? 'video' : 'picture'}</a><span class="muted">2. Post it, then</span><button class="btn ghost sm" data-pact="posted_by_hand">Mark as posted</button></div></div>`}
+        <div data-editor hidden style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
+          ${p.format === 'story' ? '' : `<div class="field"><label>Facebook <span class="muted small">· {link} becomes the post's tracked link</span></label><textarea data-f="caption_fb" rows="6">${esc(p.caption_fb || '')}</textarea></div>
+          <div class="field"><label>Instagram</label><textarea data-f="caption_ig" rows="6">${esc(p.caption_ig || '')}</textarea></div>`}
+          <div class="row" style="gap:12px;flex-wrap:wrap"><div class="field" style="flex:1;min-width:180px"><label>Picture</label><select data-f="image">${libOptions(p.image)}</select></div>
+            <div class="field" style="flex:1;min-width:180px"><label>When (Stockholm time)</label><input data-f="planned_for" type="datetime-local" value="${homeLocal(p.planned_for)}"></div></div>
+          <div class="row" style="gap:6px"><button class="btn sm" data-pact="save">Save</button>${s.meta ? '<button class="btn ghost sm" data-pact="publish">Post now</button>' : ''}</div></div>
+      </div></div></div>`;
+
+  const where = (c) => (c.kind === 'dm' ? `${c.platform === 'messenger' ? '💬 Messenger' : '✉️ Instagram DM'} · <strong>${esc(c.author || '')}</strong>`
+    : `${c.platform === 'instagram' ? '📸' : '📘'} <strong>${esc(c.author || '')}</strong>${c.post_url ? ` <a class="muted small" href="${esc(c.post_url)}" target="_blank">on this post</a>` : ''}`);
+  const commentCard = (c) => {
+    const hideIt = c.action === 'hide' && c.status === 'draft';
+    return `<div class="card" data-com="${c.id}" style="padding:16px">
+      <div class="spread"><div>${where(c)}</div>${socChip(c.status)}</div>
+      <p style="margin:8px 0">“${esc(c.text)}”</p>
+      ${c.status === 'held' && c.reason ? `<p class="muted small" style="margin:0 0 8px">Why it's yours: ${esc(c.reason)}</p>` : ''}${c.error ? `<p class="small" style="color:var(--warn)">${esc(c.error)}</p>` : ''}
+      ${hideIt ? `<p class="muted small">Looks like spam. ${esc(c.reason || '')}</p><div class="row" style="gap:6px"><button class="btn sm" data-cact="hide">Hide it</button><button class="btn ghost sm" data-cact="skip">Keep it</button></div>`
+        : `<textarea data-f="reply_text" rows="2" style="width:100%">${esc(c.reply_text || '')}</textarea>
+      <div class="row" style="gap:6px;margin-top:8px"><button class="btn sm" data-cact="send">Reply</button>${c.kind === 'dm' ? '' : '<button class="btn ghost sm" data-cact="hide">Hide comment</button>'}<button class="btn ghost sm" data-cact="handled">Mark as done</button></div>`}</div>`;
+  };
+
+  const heldC = s.comments_waiting.filter((c) => c.status === 'held'); const otherC = s.comments_waiting.filter((c) => c.status !== 'held');
   const draftP = s.upcoming.filter((p) => ['draft', 'failed', 'partial'].includes(p.status));
-  const today = `${heldC.length ? `<section class="admin-section"><h2 class="section-title">Comments only you should answer (${heldC.length})</h2><p class="muted small">Complaints, safety worries, legal questions, press and partners. It suggests a reply: send it, change it, or answer on Facebook or Instagram yourself.</p>${heldC.map(commentCard).join('')}</section>` : ''}
-    <section class="admin-section"><div class="spread"><h2 class="section-title">Waiting for your OK (${draftP.length + draftC.length})</h2>${draftP.some((p) => p.status === 'draft') || draftC.some((c) => c.status === 'draft') ? '<button class="btn sm" id="socApproveAll">Approve all</button>' : ''}</div>
-      ${draftP.length || draftC.length ? `${draftP.map((p) => postCard(p)).join('')}${draftC.map(commentCard).join('')}` : `<div class="card"><p class="muted" style="margin:0">${heldC.length ? 'No drafts.' : `Nothing needs you. ${s.mode === 'auto' ? `${esc(s.name)} posts and answers on its own and brings you the comments that need a person.` : 'New posts and replies show up here.'}`}</p></div>`}
-      <p class="muted small">A post that isn't approved by its time is skipped, never posted late.</p></section>`;
-  const posts = `<section class="admin-section"><div class="spread"><h2 class="section-title">Coming up</h2><button class="btn ghost sm" data-job="plan">Plan the free slots now</button></div>
-      ${s.upcoming.length ? s.upcoming.map((p) => postCard(p, p.status !== 'published')).join('') : '<div class="card"><p class="muted" style="margin:0">Nothing planned. It plans every Friday for the week ahead, or press "Plan the free slots now".</p></div>'}</section>
-    <section class="admin-section"><div class="card"><h2>Add your own post</h2><form id="socNew" class="form-grid">
-      <div class="field"><label>Picture</label><select name="image">${s.library.map((x) => `<option value="${esc(x.key)}">${esc(x.key)}</option>`).join('')}</select></div>
-      <div class="field"><label>When (Stockholm time)</label><input name="planned_for" type="datetime-local" required></div>
-      <div class="field"><label>Facebook caption (put {link} where the tracked link goes)</label><textarea name="caption_fb" rows="5" required></textarea></div>
-      <div class="field"><label>Instagram caption (empty = the same)</label><textarea name="caption_ig" rows="5"></textarea></div>
-      <div class="field"><label>&nbsp;</label><button class="btn sm">Add post</button></div></form></div></section>
-    <section class="admin-section"><h2 class="section-title">Posted lately</h2>${s.past.length ? s.past.map((p) => postCard(p, false)).join('') : '<p class="muted">Nothing yet.</p>'}</section>`;
-  const comments = `<section class="admin-section"><div class="spread"><h2 class="section-title">Comments</h2>${s.meta ? '<button class="btn ghost sm" data-job="comments">Check for new comments</button>' : ''}</div>
-      <p class="muted small">It checks both accounts every 10 minutes. It answers at most ${s.replies_per_hour} comments an hour and the same person at most 3 times a day; spam is hidden, not deleted.</p>
-      ${s.comments_waiting.map(commentCard).join('')}
-      <div class="card table-wrap"><h2>Lately</h2>${s.comments_recent.length ? `<table><tr><th>Where</th><th>They wrote</th><th>What it did</th></tr>${s.comments_recent.map((c) => `<tr><td class="small">${where(c)}</td><td class="small">${esc(c.text)}</td>
-        <td class="small"><strong>${SOC_STATUS[c.status] || esc(c.status)}</strong>${c.reply_text && c.status === 'sent' ? `: ${esc(c.reply_text)}` : ''}</td></tr>`).join('')}</table>` : '<p class="muted">No comments yet.</p>'}</div></section>`;
-  const library = `<section class="admin-section"><p class="muted small">The pictures ${esc(s.name)} can post. To add one, put a 1080 × 1350 JPEG in server/public/media/social and a line in server/social-brain.js (or ask Claude).</p>
-      <div class="grid-photos" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px">${s.library.map((x) => `<div class="card" style="padding:8px"><img src="${esc(x.url)}" alt="" style="width:100%;border-radius:8px"><div class="small"><strong>${esc(x.key)}</strong></div><div class="muted small">${esc(x.audience)} · ${esc(x.lang.toUpperCase())}</div></div>`).join('')}</div></section>`;
-  const settings = `<section class="admin-section"><div class="card"><h2>How ${esc(s.name)} works</h2>
-      <p class="small">Every Monday it reviews how its posts did and what you changed, and updates its playbook. Every Friday morning it writes next week's posts, one per slot, with a picture from the library, in English or Swedish, about two for families to one for au pairs. Each Facebook post gets its own tracked link, so you can see sign-ups per post. It checks comments every 10 minutes and emails you a summary after 18:00. Facebook groups can't be posted to by any app (Meta stopped that in 2024), so keep using the daily group pack for those.</p>
-      <form id="socSettings" class="form-grid">
-        <div class="field"><label>Posting slots (Stockholm time)</label><input name="slots" value="${esc(s.slots)}"></div>
-        <div class="field"><label>Replies an hour, at most</label><input name="replies_per_hour" type="number" min="1" max="60" value="${s.replies_per_hour}"></div>
-        <div class="field"><label>Where escalations and the summary go</label><input name="notify_email" type="email" value="${esc(s.notify_email)}"></div>
-        <div class="field" style="grid-column:1/-1"><label>Notes for the agent (news, offers, what to push this month)</label><textarea name="notes" rows="3">${esc(s.notes)}</textarea></div>
-        <div class="field"><label>&nbsp;</label><button class="btn sm">Save settings</button></div></form></div>
-    <div class="card"><div class="spread"><h2 style="margin:0">🧠 Its playbook</h2><button class="btn ghost sm" data-job="learn">Review and learn now</button></div>
-      <p class="muted small">The lessons it follows when it writes posts and answers comments. Every Monday it reviews the last weeks (likes, comments, shares, sign-ups from each post's link, and every change you made to its drafts) and rewrites this list, then emails you what it learned. Edit it any time: the next review starts from your version.</p>
-      <form id="socPlaybook"><textarea name="playbook" rows="10" style="width:100%" placeholder="Empty until its first review.">${esc(s.playbook)}</textarea><button class="btn sm" style="margin-top:6px">Save playbook</button></form>
-      ${s.lessons.length ? `<details style="margin-top:10px"><summary class="small">Earlier reviews</summary><ul class="small">${s.lessons.map((l) => `<li><strong>${fmtTime(l.created_at)}</strong> (${l.by === 'agent' ? 'its review' : `edited by ${esc(l.by)}`}): ${esc(l.summary || '')}${l.slot_advice ? ` <em>${esc(l.slot_advice)}</em>` : ''}</li>`).join('')}</ul></details>` : ''}</div>
-    <div class="card"><h2>Run by hand</h2><p class="muted small">Not needed day to day: it runs every two minutes on its own.</p>
-      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost sm" data-job="test">Check the Meta connection</button><button class="btn ghost sm" data-job="tick">Run now</button><button class="btn ghost sm" data-job="digest">Send me the summary now</button></div></div>
-    <div class="card"><h2>What it did lately</h2><ul class="small">${s.events.map((e) => `<li>${fmtTime(e.created_at)}: ${esc(e.body)}</li>`).join('') || '<li class="muted">Nothing yet.</li>'}</ul></div></section>`;
-  render(`${head}${status}${tabs}${{ today, posts, comments, library, settings }[sub]}`);
+  const nDrafts = draftP.filter((p) => p.status === 'draft').length + otherC.filter((c) => c.status === 'draft').length;
+  const section = (title, hint, body, extra = '') => `<section class="admin-section"><div class="spread"><h2 class="section-title">${title}</h2>${extra}</div>${hint ? `<p class="muted small" style="margin-top:-4px">${hint}</p>` : ''}${body}</section>`;
+  const empty = (t) => `<div class="card"><p class="muted" style="margin:0">${t}</p></div>`;
+  const today = !s.waiting.total ? empty(`All clear. ${s.mode === 'auto' ? 'It posts and answers on its own, and brings you the comments that need a person.' : 'New posts and replies to approve show up here.'}`)
+    : `${heldC.length ? section(`Only you can answer these (${heldC.length})`, 'Complaints, safety, legal, press and partners. Its suggested reply is filled in: change it or send it.', heldC.map(commentCard).join('')) : ''}
+      ${draftP.length ? section(`Posts to approve (${draftP.length})`, "A post that isn't approved by its time is skipped, never posted late.", draftP.map(postCard).join(''), nDrafts > 1 ? `<button class="btn sm" id="socApproveAll">Approve all ${nDrafts}</button>` : '') : ''}
+      ${otherC.length ? section(`Replies to approve (${otherC.length})`, '', otherC.map(commentCard).join('')) : ''}`;
+
+  const scheduled = s.upcoming.filter((p) => !['draft', 'failed', 'partial'].includes(p.status));
+  const pastRows = s.past.map((p) => {
+    const m = p.metrics || {};
+    const res = [m.facebook && `📘 ${m.facebook.likes} ❤️ ${m.facebook.comments} 💬 ${m.facebook.shares} 🔁`, m.instagram && `📸 ${m.instagram.likes} ❤️ ${m.instagram.comments} 💬`].filter(Boolean).join('<br>');
+    return `<tr><td>${socMedia(p.thumb, 'width:40px;height:50px;object-fit:cover;border-radius:6px;display:block')}</td><td class="small">${esc(p.when)}<div class="muted">${p.format !== 'post' ? `${SOC_FORMAT[p.format]} · ` : ''}${esc(p.theme || '')}</div></td>
+      <td>${socChip(p.status)}</td><td class="small">${res || '<span class="muted">—</span>'}</td><td class="small">${p.signups ?? '—'}</td>
+      <td class="small">${[p.fb_url && `<a href="${esc(p.fb_url)}" target="_blank">Facebook</a>`, p.ig_url && `<a href="${esc(p.ig_url)}" target="_blank">Instagram</a>`].filter(Boolean).join(' · ')}</td></tr>`;
+  }).join('');
+  const posts = `${section('Coming up', '', scheduled.length || draftP.length ? [...draftP, ...scheduled].sort((a, b) => a.planned_for.localeCompare(b.planned_for)).map(postCard).join('') : empty('Nothing planned yet. It plans every Friday, or press "Plan now".'),
+      '<div class="row" style="gap:6px"><button class="btn ghost sm" data-job="plan">Plan now</button><button class="btn ghost sm" id="socNewBtn">+ New post</button></div>')}
+    <div class="card" id="socNewCard" hidden><h2>New post</h2><form id="socNew">
+      <div class="row" style="gap:12px;flex-wrap:wrap"><div class="field" style="flex:1;min-width:180px"><label>Picture</label><select name="image">${libOptions('welcome')}</select></div>
+        <div class="field" style="flex:1;min-width:180px"><label>When (Stockholm time)</label><input name="planned_for" type="datetime-local" required></div></div>
+      <div class="field"><label>Facebook <span class="muted small">· put {link} where the tracked link goes; leave empty for a Story</span></label><textarea name="caption_fb" rows="5"></textarea></div>
+      <div class="field"><label>Instagram <span class="muted small">· leave empty to use the same text</span></label><textarea name="caption_ig" rows="5"></textarea></div>
+      <button class="btn sm">Schedule post</button></form></div>
+    ${section('Posted', 'Sign-ups count people who joined through the post\'s Facebook link.', s.past.length ? `<div class="card table-wrap"><table><tr><th></th><th>When</th><th></th><th>Results</th><th>Sign-ups</th><th></th></tr>${pastRows}</table></div>` : empty('Nothing posted yet.'))}
+    <details class="card"><summary><strong>Media library</strong> <span class="muted small">(${s.library.length})</span></summary>
+      <p class="muted small">To add a picture, put a 1080 × 1350 JPEG in server/public/media/social and a line in server/social-brain.js (or ask Claude).</p>
+      ${['post', 'reel', 'story'].map((f) => `<p class="small" style="margin:12px 0 6px"><strong>${{ post: 'Feed pictures', reel: 'Reels', story: 'Stories' }[f]}</strong></p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px">${s.library.filter((x) => x.format === f).map((x) => `<figure style="margin:0">${socMedia(x.thumb, 'width:100%;border-radius:8px;display:block')}<figcaption class="muted small">${esc(x.key.replace(/^(reels|stories)\//, ''))}</figcaption></figure>`).join('')}</div>`).join('')}
+      <p class="muted small">Reels play without sound: add music in the Instagram app if you like, after it's posted.</p></details>`;
+
+  const recentRows = s.comments_recent.map((c) => `<tr><td class="small">${where(c)}</td><td class="small">${esc(c.text)}</td><td>${socChip(c.status)}${c.status === 'sent' && c.reply_text ? `<div class="small muted" style="margin-top:4px">${esc(c.reply_text)}</div>` : ''}</td></tr>`).join('');
+  const comments = `${s.comments_waiting.length ? section('Waiting', '', s.comments_waiting.map(commentCard).join('')) : ''}
+    ${section('Lately', `Checked every 10 minutes. At most ${s.replies_per_hour} replies an hour and 3 to the same person a day. Spam comments are hidden, never deleted. DMs are answered within Meta's 24-hour window${s.dms ? '' : ' (DM replies are off in Settings)'}.`,
+      s.comments_recent.length ? `<div class="card table-wrap"><table><tr><th>Who</th><th>They wrote</th><th>What it did</th></tr>${recentRows}</table></div>` : empty('No comments yet.'),
+      s.meta ? '<button class="btn ghost sm" data-job="comments">Check now</button>' : '')}`;
+
+  const settings = `<div class="card"><div class="spread"><h2 style="margin:0">🧠 What it has learned</h2><button class="btn ghost sm" data-job="learn">Review now</button></div>
+      <p class="muted small">Every Monday it looks at likes, comments, shares, sign-ups and your edits, rewrites these lessons and emails you what changed. You can edit them: the next review starts from your version.</p>
+      <form id="socPlaybook"><textarea name="playbook" rows="8" style="width:100%" placeholder="Empty until its first review.">${esc(s.playbook)}</textarea><button class="btn sm" style="margin-top:6px">Save</button></form>
+      ${s.lessons.length ? `<details style="margin-top:10px"><summary class="small">Earlier reviews</summary><ul class="small">${s.lessons.map((l) => `<li><strong>${fmtTime(l.created_at)}</strong> ${l.by === 'agent' ? '' : `(edited by ${esc(l.by)}) `}${esc(l.summary || '')}${l.slot_advice ? ` <em>${esc(l.slot_advice)}</em>` : ''}</li>`).join('')}</ul></details>` : ''}</div>
+    <div class="card"><h2>Settings</h2><form id="socSettings">
+      <p class="muted small" style="margin-top:-4px">Times are Stockholm time, like "Tue 19:30, Sun 11:00". Leave Reels or Stories empty for none.</p>
+      <div class="row" style="gap:12px;flex-wrap:wrap"><div class="field" style="flex:2;min-width:200px"><label>Feed posts</label><input name="slots" value="${esc(s.slots)}"></div>
+        <div class="field" style="flex:1;min-width:140px"><label>Reels</label><input name="reel_slots" value="${esc(s.reel_slots)}"></div>
+        <div class="field" style="flex:2;min-width:200px"><label>Stories</label><input name="story_slots" value="${esc(s.story_slots)}"></div></div>
+      <label class="row small" style="gap:8px;margin:0 0 12px;align-items:center"><input type="checkbox" name="dms" value="1" ${s.dms ? 'checked' : ''} style="width:auto"> Answer DMs on Messenger and Instagram</label>
+      <div class="field"><label>Notes for the agent <span class="muted small">· news, offers, what to push this month</span></label><textarea name="notes" rows="3">${esc(s.notes)}</textarea></div>
+      <div class="row" style="gap:12px;flex-wrap:wrap"><div class="field" style="flex:2;min-width:220px"><label>Send alerts and the daily summary to</label><input name="notify_email" type="email" value="${esc(s.notify_email)}"></div>
+        <div class="field" style="flex:1;min-width:140px"><label>Most replies an hour</label><input name="replies_per_hour" type="number" min="1" max="60" value="${s.replies_per_hour}"></div></div>
+      <button class="btn sm">Save settings</button></form></div>
+    <details class="card"><summary><strong>How it works, and tools</strong></summary>
+      <p class="small">Mondays it reviews last week and updates its lessons. Fridays it plans next week: one post per posting time, about two for families to one for au pairs, in English or Swedish. Each post goes to the Facebook Page and Instagram at its time. Reels and Stories go out at their own times. Comments and DMs are checked every 10 minutes, and you get a summary email after 18:00. Facebook groups can't be posted to by any app, so keep using the daily group pack for those.</p>
+      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost sm" data-job="test">Check the Meta connection</button><button class="btn ghost sm" data-job="digest">Email me the summary now</button><button class="btn ghost sm" data-job="tick">Run now</button></div>
+      <p class="small" style="margin-top:12px"><strong>Lately</strong></p><ul class="small">${s.events.slice(0, 10).map((e) => `<li>${fmtTime(e.created_at)}: ${esc(e.body)}</li>`).join('') || '<li class="muted">Nothing yet.</li>'}</ul></details>`;
+
+  render(`${head}${top}${tabs}${{ today, posts, comments, settings }[sub]}`);
   const reload = () => adminSocial(head, part);
   const act = async (fn, ok) => { try { const r = await fn(); if (ok) toast(typeof ok === 'function' ? ok(r) : ok); reload(); } catch (e) { toast(e.message); } };
   document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => act(() => api('/admin/social/settings', { method: 'POST', body: { mode: b.dataset.mode } }), 'Saved.'); });
-  const set = document.getElementById('socSettings');
-  if (set) set.onsubmit = (e) => { e.preventDefault(); const f = formData(e.target); act(() => api('/admin/social/settings', { method: 'POST', body: { ...f, replies_per_hour: Number(f.replies_per_hour) } }), 'Saved.'); };
-  const pb = document.getElementById('socPlaybook');
-  if (pb) pb.onsubmit = (e) => { e.preventDefault(); act(() => api('/admin/social/playbook', { method: 'POST', body: formData(e.target) }), 'Playbook saved.'); };
-  const nw = document.getElementById('socNew');
-  if (nw) nw.onsubmit = (e) => { e.preventDefault(); act(() => api('/admin/social/posts', { method: 'POST', body: formData(e.target) }), 'Added: it goes out at its time.'); };
+  const form = (id, fn) => { const f = document.getElementById(id); if (f) f.onsubmit = (e) => { e.preventDefault(); fn(formData(e.target)); }; };
+  form('socSettings', (f) => act(() => api('/admin/social/settings', { method: 'POST', body: { ...f, dms: f.dms === '1', replies_per_hour: Number(f.replies_per_hour) } }), 'Saved.'));
+  form('socPlaybook', (f) => act(() => api('/admin/social/playbook', { method: 'POST', body: f }), 'Saved.'));
+  form('socNew', (f) => act(() => api('/admin/social/posts', { method: 'POST', body: f }), 'Scheduled.'));
+  const nb = document.getElementById('socNewBtn');
+  if (nb) nb.onclick = () => { const c = document.getElementById('socNewCard'); c.hidden = !c.hidden; if (!c.hidden) c.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
   document.querySelectorAll('[data-job]').forEach((b) => { b.onclick = () => act(() => api('/admin/social/run', { method: 'POST', body: { job: b.dataset.job } }),
-    (r) => ({ plan: `Planned ${r.added} post${r.added === 1 ? '' : 's'}.`, comments: `${r.added} new comment${r.added === 1 ? '' : 's'}.`, learn: r.skipped ? 'Nothing to learn from yet.' : 'Reviewed: the playbook is updated and the lessons are in your inbox.', test: `Connected to ${r.page}${r.instagram ? ` and @${r.instagram}` : ''}.` }[b.dataset.job] || 'Done.')); });
+    (r) => ({ plan: `Planned ${r.added} post${r.added === 1 ? '' : 's'}.`, comments: `${r.added} new comment${r.added === 1 ? '' : 's'}.`, learn: r.skipped ? 'Nothing to learn from yet.' : 'Reviewed. The lessons are updated and in your inbox.',
+      test: `Connected to ${r.page}${r.instagram ? ` and @${r.instagram}` : ''}.` }[b.dataset.job] || 'Done.')); });
   document.querySelectorAll('[data-post]').forEach((c) => {
+    const ed = c.querySelector('[data-editor]');
     const val = (k) => c.querySelector(`[data-f="${k}"]`)?.value;
+    c.querySelector('[data-edit]').onclick = () => { ed.hidden = !ed.hidden; };
+    const hb = c.querySelector('[data-byhand]'); if (hb) hb.onclick = () => { const r = c.querySelector('[data-handrow]'); r.hidden = !r.hidden; };
     c.querySelectorAll('[data-pact]').forEach((b) => { b.onclick = () => {
-      const body = { action: b.dataset.pact, caption_fb: val('caption_fb'), caption_ig: val('caption_ig'), image: val('image'), planned_for: val('planned_for') };
-      act(() => api(`/admin/social/posts/${c.dataset.post}`, { method: 'POST', body }), { approve: 'Approved: it goes out at its time.', publish: 'Posted.', save: 'Saved.', skip: 'Dropped.', posted_by_hand: 'Marked as posted.' }[b.dataset.pact]);
+      const body = { action: b.dataset.pact, ...(ed.hidden && b.dataset.pact !== 'save' ? {} : { caption_fb: val('caption_fb'), caption_ig: val('caption_ig'), image: val('image'), planned_for: val('planned_for') }) };
+      act(() => api(`/admin/social/posts/${c.dataset.post}`, { method: 'POST', body }), { approve: 'Approved. It goes out at its time.', publish: 'Posted.', save: 'Saved.', skip: 'Dropped.', posted_by_hand: 'Marked as posted.' }[b.dataset.pact]);
     }; });
-    const copy = (k) => async () => { const p = s.upcoming.find((x) => String(x.id) === c.dataset.post); const t = k === 'fb' ? (val('caption_fb') || '').replaceAll('{link}', p.link) : val('caption_ig'); try { await navigator.clipboard.writeText(t); toast('Copied. The picture opens from the thumbnail.'); } catch { toast(t); } };
-    const fbB = c.querySelector('[data-copyfb]'); if (fbB) fbB.onclick = copy('fb');
-    const igB = c.querySelector('[data-copyig]'); if (igB) igB.onclick = copy('ig');
+    c.querySelectorAll('[data-copy]').forEach((b) => { b.onclick = async () => {
+      const p = byId[c.dataset.post]; const t = b.dataset.copy === 'fb' ? (val('caption_fb') || '').replaceAll('{link}', p.link) : val('caption_ig');
+      try { await navigator.clipboard.writeText(t); toast('Copied.'); } catch { toast(t); }
+    }; });
+    const th = c.querySelector('[data-thumb]'); if (th) th.onclick = () => window.open(byId[c.dataset.post].thumb, '_blank');
   });
   document.querySelectorAll('[data-com]').forEach((c) => c.querySelectorAll('[data-cact]').forEach((b) => { b.onclick = () => {
     act(() => api(`/admin/social/comments/${c.dataset.com}`, { method: 'POST', body: { action: b.dataset.cact, reply_text: c.querySelector('[data-f="reply_text"]')?.value } }),
-      { send: 'Replied.', hide: 'Hidden.', save: 'Saved.', skip: 'Done.', handled: 'Done.' }[b.dataset.cact]);
+      { send: 'Replied.', hide: 'Hidden.', skip: 'Kept.', handled: 'Done.' }[b.dataset.cact]);
   }; }));
   const all = document.getElementById('socApproveAll');
-  if (all) all.onclick = () => act(() => api('/admin/social/approve-all', { method: 'POST' }), (r) => `Approved ${r.posts} post${r.posts === 1 ? '' : 's'} and ${r.comments} repl${r.comments === 1 ? 'y' : 'ies'}.`);
+  if (all) all.onclick = () => act(() => api('/admin/social/approve-all', { method: 'POST' }), (r) => `Approved ${r.posts + r.comments}.`);
 }
 
 views.admin = async ([tab = 'overview', id], qs) => {
