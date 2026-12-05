@@ -63,6 +63,19 @@ CREATE INDEX IF NOT EXISTS social_comments_status ON social_comments(status);
 -- The playbook: the lessons the agent follows, rewritten by its weekly self-review (or by Badji). Newest row wins.
 CREATE TABLE IF NOT EXISTS social_lessons (id INTEGER PRIMARY KEY, playbook TEXT NOT NULL, summary TEXT, slot_advice TEXT, by TEXT NOT NULL DEFAULT 'agent', created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS social_events (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS social_ads (
+  id INTEGER PRIMARY KEY,
+  post_id INTEGER NOT NULL,              -- the social_posts row it boosts
+  campaign_id TEXT, adset_id TEXT, ad_id TEXT,
+  daily REAL NOT NULL,                   -- daily budget in the ad account's currency
+  currency TEXT,
+  status TEXT NOT NULL DEFAULT 'active', -- active | stopped | ended | failed
+  started_at TEXT NOT NULL, ends_at TEXT NOT NULL,
+  spend REAL NOT NULL DEFAULT 0, clicks INTEGER NOT NULL DEFAULT 0, impressions INTEGER NOT NULL DEFAULT 0, reach INTEGER NOT NULL DEFAULT 0,
+  signups_start INTEGER NOT NULL DEFAULT 0, signups INTEGER NOT NULL DEFAULT 0,
+  targeting TEXT,                        -- the audience it ran with, in words, and why
+  reason TEXT, updated_at TEXT
+);
 `);
   // What the agent first wrote, to learn from Badji's edits; and how each post did.
   const add = (table, col, type = 'TEXT') => { if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`); };
@@ -102,7 +115,7 @@ export const homeTime = (ymd, h, m, tz = HOME_TZ) => {
 };
 
 export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, meta, brain, now = () => new Date(),
-  memberStats = () => '', trialDays = () => 0, appsLine = () => 'the web at pairmundo.com', stock = null, saveMedia = null, compose = composeCreative, composeVideo = composeReel }) {
+  memberStats = () => '', trialDays = () => 0, appsLine = () => 'the web at pairmundo.com', stock = null, saveMedia = null, compose = composeCreative, composeVideo = composeReel, ads = null }) {
   ensureSocialSchema(db);
   const bad = (m) => new HttpError(400, m);
   const notFound = () => new HttpError(404, 'Not found.');
@@ -466,7 +479,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     db.prepare("INSERT INTO social_lessons (playbook, summary, slot_advice, by) VALUES (?, ?, ?, 'agent')").run(lines.map((x) => `- ${x}`).join('\n'), str(r.summary, 3000), str(r.slot_advice, 500) || null);
     event('learn', 'Weekly review done: the playbook is updated.');
     const applied = tuneItself(r);
-    tellBadji('What I learned this week', `Hi Badji,\n\n${r.summary}${r.slot_advice ? `\n\nPosting times: ${r.slot_advice}` : ''}${applied.length ? `\n\n${mode() === 'auto' ? 'Changes I made myself' : 'Changes I suggest (I make them myself in "Let it run on its own" mode)'}:\n${applied.map((x) => `- ${x}`).join('\n')}` : ''}\n\nMy playbook now:\n${lines.map((x) => `- ${x}`).join('\n')}\n\nYou can change it in Admin > Social agent > Settings.`);
+    tellBadji('What I learned this week', `Hi Badji,\n\n${r.summary}${r.slot_advice ? `\n\nPosting times: ${r.slot_advice}` : ''}${applied.length ? `\n\n${mode() === 'auto' ? 'Changes I made myself' : 'Changes I suggest (I make them myself in "Let it run on its own" mode)'}:\n${applied.map((x) => `- ${x}`).join('\n')}` : ''}${adsSummary() ? `\n\n${adsSummary()}` : ''}\n\nMy playbook now:\n${lines.map((x) => `- ${x}`).join('\n')}\n\nYou can change it in Admin > Social agent > Settings.`);
     return { playbook: lines, summary: r.summary };
   };
 
@@ -496,6 +509,106 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     return out;
   };
 
+  // ---------- ads ----------
+  // Nova boosts its own best posts with a hard monthly cap. Each boost runs BOOST_DAYS and has an end time at Meta, so
+  // it stops by itself even if PairMundo is down. The cap counts everything the ad account spent this month.
+  const BOOST_DAYS = 5; const MAX_BOOSTS = 2;
+  const adsBudget = () => Math.max(0, Number(get('ads_budget')) || 0);
+  const countryList = (key, def) => String(get(key) ?? def).split(',').map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z]{2}$/.test(x));
+  const familyCountries = () => countryList('ads_family_countries', 'SE');
+  const adRows = (where = "status = 'active'") => db.prepare(`SELECT * FROM social_ads WHERE ${where} ORDER BY started_at DESC`).all();
+  const money = (n, cur = get('ads_currency') || 'SEK') => `${Math.round(n)} ${cur}`;
+  const endAd = (a, status, reason) => db.prepare('UPDATE social_ads SET status = ?, reason = ?, updated_at = ? WHERE id = ?').run(status, reason, iso(), a.id);
+  /** Brings spend, clicks and sign-ups of running boosts up to date, and marks finished ones. */
+  const refreshAds = async () => {
+    for (const a of adRows()) {
+      try {
+        const r = await ads.results(a.campaign_id);
+        const p = post(a.post_id);
+        db.prepare('UPDATE social_ads SET spend = ?, clicks = ?, impressions = ?, reach = ?, signups = ?, updated_at = ? WHERE id = ?')
+          .run(r.spend, r.clicks, r.impressions, r.reach, Math.max(0, (p ? signupsFor(sourceKey(p)) : 0) - a.signups_start), iso(), a.id);
+      } catch (e) { event('error', `Ad results: ${e.message}`); }
+      if (Date.parse(a.ends_at) <= now().getTime()) endAd(a, 'ended', 'Ran its days');
+    }
+  };
+  /**
+   * Once a day: stop boosts that clearly don't work, then boost the best recent post if the month's budget allows a
+   * whole boost on top of what's already spent and promised. Returns what it did.
+   */
+  const runAds = async () => {
+    if (!ads) return { off: true };
+    if (!get('ads_currency')) { try { set('ads_currency', (await ads.account()).currency); } catch (e) { event('error', `Ad account: ${e.message}`); return { error: e.message }; } }
+    await refreshAds();
+    const budget = adsBudget(); const done = [];
+    if (!budget) {
+      for (const a of adRows()) { try { await ads.stop(a.campaign_id); } catch { /* ends by itself */ } endAd(a, 'stopped', 'Ad budget set to 0'); done.push(`stopped ${a.id}`); }
+      return { off: true, done };
+    }
+    // Weak boosts: no clicks after a day's budget, or clicks at more than twice the usual price after two days' budget.
+    const past = adRows("status <> 'failed' AND clicks > 0").map((a) => a.spend / a.clicks).sort((x, y) => x - y);
+    const usualCpc = past.length >= 3 ? past[Math.floor(past.length / 2)] : null;
+    for (const a of adRows()) {
+      const weak = (a.spend >= a.daily && !a.clicks) || (usualCpc && a.spend >= 2 * a.daily && a.clicks && a.spend / a.clicks > 2 * usualCpc);
+      if (!weak) continue;
+      try { await ads.stop(a.campaign_id); endAd(a, 'stopped', a.clicks ? 'Clicks cost too much' : 'No clicks'); done.push(`stopped ${a.id}`); event('ads', `Stopped a weak boost (${a.clicks} clicks for ${money(a.spend)}).`); }
+      catch (e) { event('error', `Stopping an ad: ${e.message}`); }
+    }
+    if (mode() === 'paused' || adRows().length >= MAX_BOOSTS) return { done };
+    let spent;
+    try { spent = await ads.spentThisMonth(); } catch (e) { event('error', `Ad spend: ${e.message}`); return { done }; }
+    set('ads_spent_month', spent);
+    const promised = adRows().reduce((t, a) => t + a.daily * Math.max(0, (Date.parse(a.ends_at) - now().getTime()) / 86400000), 0);
+    const daily = Math.max(1, Math.floor(budget / (BOOST_DAYS * 4)));
+    if (spent + promised + daily * BOOST_DAYS > budget) return { done, waiting: 'budget' };
+    // Only host families pay, so only family posts are boosted, to parents: the best of the last 2 weeks (at least a day
+    // old, so it has results) that wasn't boosted yet.
+    const boosted = new Set(adRows('1 = 1').map((a) => a.post_id));
+    const best = db.prepare("SELECT * FROM social_posts WHERE status IN ('published', 'partial') AND fb_id IS NOT NULL AND format <> 'story' AND audience = 'family' AND published_at BETWEEN ? AND ?")
+      .all(new Date(now().getTime() - 14 * 86400000).toISOString(), new Date(now().getTime() - 86400000).toISOString())
+      .filter((p) => !boosted.has(p.id)).map((p) => ({ ...p, pts: score(metricsOf(p)) + 10 * signupsFor(sourceKey(p)) }))
+      .filter((p) => p.pts > 0).sort((a, b) => b.pts - a.pts)[0];
+    if (!best) return { done, waiting: 'posts' };
+    const ends = new Date(now().getTime() + BOOST_DAYS * 86400000);
+    const defaults = familyCountries();
+    // The audience: designed for this post, learning from how earlier audiences did, then looked up at Meta.
+    let audience = null; let note = 'Broad: your countries only.';
+    try {
+      const past = adRows("status <> 'failed' AND targeting IS NOT NULL").slice(0, 10).map((a) => `- ${a.targeting}: ${money(a.spend)}, ${a.clicks} clicks${a.clicks ? ` (${money(a.spend / a.clicks)} each)` : ''}, ${a.signups} sign-ups`).join('\n');
+      const want = await brain.planAudience({ post: best, stats: memberStats(), past, defaults });
+      // Only places Badji allows: the planner can narrow his country list, not leave it.
+      const countries = (want.countries || []).map((x) => String(x).toUpperCase()).filter((x) => defaults.includes(x));
+      audience = await ads.resolveTargeting({ countries: countries.length ? countries : defaults, cities: want.cities || [], languages: want.languages || [], interests: want.interests || [] });
+      audience.cities = audience.cities.filter((c) => defaults.some((d) => c.name.endsWith(`, ${d}`)));
+      audience.age_min = Math.max(18, Math.min(60, Number(want.age_min) || 25)); audience.age_max = Math.max(audience.age_min + 5, Math.min(65, Number(want.age_max) || 55));
+      note = [audience.cities.length ? audience.cities.map((c) => c.name).join(', ') : audience.countries.join(', '), `ages ${audience.age_min} to ${audience.age_max}`,
+        audience.locales.length ? `speaks ${audience.locales.map((l) => l.name).join(' or ')}` : '', audience.interests.length ? `interests: ${audience.interests.map((x) => x.name).join(', ')}` : ''].filter(Boolean).join('; ')
+        + (want.reason ? `. Why: ${str(want.reason, 200)}` : '');
+    } catch (e) { event('error', `Designing the ad audience: ${e.message}. Using your countries only.`); audience = null; }
+    try {
+      const ids = await ads.boost({ postId: best.fb_id, name: `Nova: ${String(best.theme || best.image).slice(0, 60)}`, dailyMinor: daily * 100, endTime: ends.toISOString(),
+        countries: defaults, ageMin: 25, ageMax: 55, audience });
+      if (ids.used && ids.used !== 'precise') note = `Broad: your countries only (${ids.used.replace(/^broad \(|\)$/g, '')})`;
+      db.prepare('INSERT INTO social_ads (post_id, campaign_id, adset_id, ad_id, daily, currency, started_at, ends_at, signups_start, targeting, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+        .run(best.id, ids.campaign_id, ids.adset_id, ids.ad_id, daily, get('ads_currency'), iso(), ends.toISOString(), signupsFor(sourceKey(best)), str(note, 1000), iso());
+      event('ads', `Boosting "${best.theme || best.image}" for ${BOOST_DAYS} days at ${money(daily)} a day. Audience: ${note}`);
+      done.push(`boosted ${best.id}`);
+    } catch (e) {
+      db.prepare("INSERT INTO social_ads (post_id, daily, currency, status, started_at, ends_at, reason, updated_at) VALUES (?,?,?,'failed',?,?,?,?)")
+        .run(best.id, daily, get('ads_currency'), iso(), iso(), str(e.message, 300), iso());
+      event('error', `Boosting a post failed: ${e.message}`);
+      if (e?.auth) tellBadji('Nova couldn\'t run an ad', `Meta refused: ${e.message}\n\nCheck META_ADS_TOKEN and that the system user has the ad account and the Page.`);
+    }
+    return { done };
+  };
+  /** One paragraph on this month's ads for the emails. */
+  const adsSummary = () => {
+    if (!ads || !adsBudget()) return '';
+    const since = new Date(now().getTime() - 31 * 86400000).toISOString();
+    const rows = adRows(`status <> 'failed' AND started_at >= '${since}'`);
+    const spend = rows.reduce((t, a) => t + a.spend, 0); const clicks = rows.reduce((t, a) => t + a.clicks, 0); const signups = rows.reduce((t, a) => t + a.signups, 0);
+    return `Ads: ${money(Number(get('ads_spent_month')) || 0)} of ${money(adsBudget())} spent this month. Boosts in the last 31 days: ${rows.length}, ${money(spend)}, ${clicks} clicks${clicks ? ` (${money(spend / clicks)} each)` : ''}, ${signups} sign-ups${signups ? ` (${money(spend / signups)} each)` : ''}.`;
+  };
+
   // ---------- daily summary ----------
   const digest = async () => {
     const since = new Date(now().getTime() - 86400000).toISOString();
@@ -509,6 +622,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
       posted.length ? `Posted: ${posted.map((p) => `"${p.theme || p.image}"${p.fb_url ? ` ${p.fb_url}` : ''}`).join('; ')}` : 'Nothing posted today.',
       `Comments: ${answered} answered, ${hidden} hidden as spam.`,
       skipped.length ? `Skipped because nobody approved them in time: ${skipped.map((p) => `"${p.theme || p.image}"`).join('; ')}` : '',
+      adsSummary(),
       w.total ? `Waiting for you: ${w.held} comment${w.held === 1 ? '' : 's'} only you should answer, ${w.posts} post${w.posts === 1 ? '' : 's'} and ${w.drafts} repl${w.drafts === 1 ? 'y' : 'ies'} to approve${w.failed ? `, ${w.failed} that failed` : ''}.` : 'Nothing waits for you.',
     ].filter(Boolean);
     const text = `Hi Badji,\n\nHere's today on PairMundo's Facebook Page and Instagram.\n\n${lines.join('\n\n')}`;
@@ -539,6 +653,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
         try { await pollComments(); } catch (e) { event('error', `Comments: ${e.message}`); }
       }
       try { await replyDue(); } catch (e) { event('error', `Replies: ${e.message}`); }
+      if (ads && localHour() >= 10) await once('ads_on', () => runAds());
       if (localHour() >= 18) await once('digest_on', () => digest());
     } finally { running = false; }
   };
@@ -568,9 +683,20 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     playbook: playbook(),
     lessons: db.prepare('SELECT id, summary, slot_advice, by, created_at FROM social_lessons ORDER BY id DESC LIMIT 8').all(),
     library: LIBRARY.map((x) => ({ ...x, url: imageUrl(x.key), thumb: thumbOf(x.key) })), retired: retired(),
+    ads: ads ? { budget: adsBudget(), currency: get('ads_currency') || null, spent_month: Number(get('ads_spent_month')) || 0, family_countries: familyCountries().join(', '),
+      boost_days: BOOST_DAYS,
+      boosts: db.prepare('SELECT a.*, p.theme, p.image, p.fb_url FROM social_ads a LEFT JOIN social_posts p ON p.id = a.post_id ORDER BY a.id DESC LIMIT 20').all() } : null,
     events: db.prepare('SELECT kind, body, created_at FROM social_events ORDER BY id DESC LIMIT 25').all(),
   });
   api.get('/admin/social', admin, wrap(() => status()));
+  api.post('/admin/social/ads/:id', admin, wrap(async (req) => {
+    const a = db.prepare('SELECT * FROM social_ads WHERE id = ?').get(Number(req.params.id));
+    if (!a) throw notFound();
+    if (a.status !== 'active') throw bad('That ad isn\'t running.');
+    await ads.stop(a.campaign_id);
+    endAd(a, 'stopped', `Stopped by ${req.user.name || 'the admin'}`);
+    return status();
+  }));
   api.post('/admin/social/settings', admin, wrap((req) => {
     const b = req.body || {};
     if (typeof b.unretire === 'string') set('retired_media', JSON.stringify(retired().filter((k) => k !== b.unretire)));
@@ -606,6 +732,18 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     if ('dms' in b) set('dms', b.dms === true || b.dms === '1' || b.dms === 'on' ? '1' : '0');
     if ('notes' in b) set('notes', String(b.notes || '').trim().slice(0, 2000) || null);
     if ('notify_email' in b) { const e = normEmail(b.notify_email); if (e && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) throw bad('Enter a valid email.'); set('notify_email', e || null); }
+    if ('ads_budget' in b) {
+      const n = Number(b.ads_budget || 0);
+      if (!Number.isFinite(n) || n < 0 || n > 1000000) throw bad('Enter a monthly ad budget, or 0 for no ads.');
+      set('ads_budget', Math.round(n));
+      event('ads', `${req.user.name || 'The admin'} set the monthly ad budget to ${money(n)}.`);
+    }
+    for (const k of ['ads_family_countries']) {
+      if (!(k in b)) continue;
+      const list = String(b[k] || '').split(/[\s,]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
+      if (!list.length || list.some((x) => !/^[A-Z]{2}$/.test(x))) throw bad('Countries are two-letter codes, like SE, DE, ES.');
+      set(k, [...new Set(list)].join(','));
+    }
     if ('replies_per_hour' in b) {
       const n = Number(b.replies_per_hour);
       if (!Number.isInteger(n) || n < 1 || n > 60) throw bad('Replies an hour is 1 to 60.');
@@ -706,6 +844,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
   const runJob = async (job) => {
     if (job === 'learn') { const r = await learn(); return r.skipped ? { skipped: true } : r; }
     if (job === 'plan') return plan();
+    if (job === 'ads') { if (!ads) throw bad('Ads are off: set META_AD_ACCOUNT_ID and META_ADS_TOKEN on Render.'); return runAds(); }
     if (job === 'comments') { if (!meta) throw bad('Meta is not connected yet.'); return pollComments(); }
     if (job === 'digest') return { text: await digest() };
     if (job === 'tick') { await tick(); return { ok: true }; }
@@ -722,5 +861,5 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
   };
   api.post('/admin/social/run', admin, wrap((req) => runJob(req.body?.job)));
 
-  return { tick, runJob, learn, refreshMetrics, playbook, plan, postDue, pollComments, replyDue, digest, status, waiting };
+  return { tick, runJob, learn, refreshMetrics, playbook, plan, postDue, pollComments, replyDue, digest, status, waiting, runAds };
 }

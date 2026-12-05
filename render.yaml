@@ -62,6 +62,11 @@ services:
       - key: META_IG_USER_ID
         sync: false
       # Free stock photos for Nova's posts (pixabay.com/api/docs and/or pexels.com/api). Empty = only the media library.
+      # Optional: Nova's ads (a system user token with ads_management, and the ad account like act_123).
+      - key: META_ADS_TOKEN
+        sync: false
+      - key: META_AD_ACCOUNT_ID
+        sync: false
       - key: PIXABAY_API_KEY
         sync: false
       - key: PEXELS_API_KEY
