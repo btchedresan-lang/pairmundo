@@ -3491,6 +3491,22 @@ async function adminSocial(head, part) {
       <p class="muted small">Every Monday it looks at likes, comments, shares, sign-ups and your edits, rewrites these lessons and emails you what changed. You can edit them: the next review starts from your version.</p>
       <form id="socPlaybook"><textarea name="playbook" rows="8" style="width:100%" placeholder="Empty until its first review.">${esc(s.playbook)}</textarea><button class="btn sm" style="margin-top:6px">Save</button></form>
       ${s.lessons.length ? `<details style="margin-top:10px"><summary class="small">Earlier reviews</summary><ul class="small">${s.lessons.map((l) => `<li><strong>${fmtTime(l.created_at)}</strong> ${l.by === 'agent' ? '' : `(edited by ${esc(l.by)}) `}${esc(l.summary || '')}${l.slot_advice ? ` <em>${esc(l.slot_advice)}</em>` : ''}</li>`).join('')}</ul></details>` : ''}</div>
+    ${(() => {
+      const a = s.ads;
+      if (!a) return '<div class="card"><h2>📣 Ads</h2><p class="small muted">Off. To let it boost its best posts within a monthly budget, add META_AD_ACCOUNT_ID and META_ADS_TOKEN on Render (steps in DEPLOY.md).</p></div>';
+      const cur = a.currency || '';
+      const AD_STATUS = { active: ['Running', 'ok'], stopped: ['Stopped', ''], ended: ['Done', ''], failed: ['Failed', 'warn'] };
+      const row = (b) => `<tr><td>${esc(b.theme || b.image || '')}${b.fb_url ? ` <a href="${esc(b.fb_url)}" target="_blank" rel="noopener">↗</a>` : ''}${b.targeting ? `<div class="muted small">🎯 ${esc(b.targeting)}</div>` : ''}</td><td>${fmtTime(b.started_at)}</td>
+        <td><span class="chip ${(AD_STATUS[b.status] || ['', ''])[1]}">${esc((AD_STATUS[b.status] || [b.status])[0])}</span>${b.reason && b.status !== 'active' ? `<div class="muted small">${esc(b.reason)}</div>` : ''}</td>
+        <td>${Math.round(b.spend)} ${esc(cur)}</td><td>${b.clicks}</td><td>${b.signups}</td><td>${b.status === 'active' ? `<button class="btn ghost sm" data-stopad="${b.id}">Stop</button>` : ''}</td></tr>`;
+      return `<div class="card"><div class="spread"><h2 style="margin:0">📣 Ads</h2>${a.budget ? `<span class="small">${Math.round(a.spent_month)} of ${a.budget} ${esc(cur)} spent this month</span>` : '<span class="chip">Off</span>'}</div>
+      <p class="muted small">Once a day it boosts its best post of the last two weeks for ${a.boost_days} days (at most two at a time), designs a precise audience for each (cities, languages, interests and ages, learning from which audiences brought sign-ups), stops boosts that get no clicks or cost too much per click, and never goes past your monthly budget. It only targets the countries you list here. The budget counts everything the ad account spends. Posts for au pairs run as Employment ads, as Meta requires.</p>
+      <form id="socAds"><div class="row" style="gap:12px;flex-wrap:wrap"><div class="field" style="flex:1;min-width:140px"><label>Monthly budget ${cur ? `(${esc(cur)})` : ''} · 0 = off</label><input name="ads_budget" type="number" min="0" step="100" value="${a.budget}"></div>
+        <div class="field" style="flex:2;min-width:180px"><label>Countries for family ads</label><input name="ads_family_countries" value="${esc(a.family_countries)}"></div>
+        <div class="field" style="flex:3;min-width:220px"><label>Countries for au pair ads</label><input name="ads_aupair_countries" value="${esc(a.aupair_countries)}"></div></div>
+        <div class="row" style="gap:6px"><button class="btn sm">Save</button><button type="button" class="btn ghost sm" data-job="ads">Run now</button></div></form>
+      ${a.boosts.length ? `<div style="overflow-x:auto;margin-top:12px"><table class="small" style="width:100%"><thead><tr><th style="text-align:left">Post</th><th>Started</th><th>Status</th><th>Spent</th><th>Clicks</th><th>Sign-ups</th><th></th></tr></thead><tbody>${a.boosts.map(row).join('')}</tbody></table></div>` : ''}</div>`;
+    })()}
     <div class="card"><h2>Settings</h2><form id="socSettings">
       <p class="muted small" style="margin-top:-4px">Times are Stockholm time, like "Tue 19:30, Sun 11:00". Leave Reels or Stories empty for none.</p>
       <div class="row" style="gap:12px;flex-wrap:wrap"><div class="field" style="flex:2;min-width:200px"><label>Feed posts</label><input name="slots" value="${esc(s.slots)}"></div>
@@ -3519,13 +3535,16 @@ async function adminSocial(head, part) {
     const rest = Object.fromEntries(Object.entries(f).filter(([k]) => !k.startsWith('lang_')));
     act(() => api('/admin/social/settings', { method: 'POST', body: { ...rest, languages, dms: f.dms === '1', replies_per_hour: Number(f.replies_per_hour) } }), 'Saved.');
   });
+  form('socAds', (f) => act(() => api('/admin/social/settings', { method: 'POST', body: { ...f, ads_budget: Number(f.ads_budget || 0) } }), 'Saved.'));
+  document.querySelectorAll('[data-stopad]').forEach((b) => { b.onclick = () => act(() => api(`/admin/social/ads/${b.dataset.stopad}`, { method: 'POST', body: { action: 'stop' } }), 'Stopped.'); });
   form('socPlaybook', (f) => act(() => api('/admin/social/playbook', { method: 'POST', body: f }), 'Saved.'));
   form('socNew', (f) => act(() => api('/admin/social/posts', { method: 'POST', body: f }), 'Scheduled.'));
   const nb = document.getElementById('socNewBtn');
   if (nb) nb.onclick = () => { const c = document.getElementById('socNewCard'); c.hidden = !c.hidden; if (!c.hidden) c.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
   document.querySelectorAll('[data-job]').forEach((b) => { b.onclick = () => act(() => api('/admin/social/run', { method: 'POST', body: { job: b.dataset.job } }),
     (r) => ({ plan: `Planned ${r.added} post${r.added === 1 ? '' : 's'}.`, comments: `${r.added} new comment${r.added === 1 ? '' : 's'}.`, learn: r.skipped ? 'Nothing to learn from yet.' : 'Reviewed. The lessons are updated and in your inbox.',
-      test: `Connected to ${r.page}${r.instagram ? ` and @${r.instagram}` : ''}.` }[b.dataset.job] || 'Done.')); });
+      test: `Connected to ${r.page}${r.instagram ? ` and @${r.instagram}` : ''}.`,
+      ads: r.done?.length ? `Done: ${r.done.join(', ')}.` : r.waiting === 'budget' ? 'Nothing new: the budget is used for this month.' : r.waiting === 'posts' ? 'Nothing new: no recent post with results to boost yet.' : r.off ? 'Ads are off (budget 0).' : r.error || 'Nothing to change.' }[b.dataset.job] || 'Done.')); });
   document.querySelectorAll('[data-post]').forEach((c) => {
     const ed = c.querySelector('[data-editor]');
     const val = (k) => c.querySelector(`[data-f="${k}"]`)?.value;

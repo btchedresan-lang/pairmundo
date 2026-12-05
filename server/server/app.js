@@ -17,6 +17,7 @@ import { mountSocial } from './social-agent.js';
 import { createMeta } from './social-meta.js';
 import { createSocialBrain } from './social-brain.js';
 import { createStock } from './social-stock.js';
+import { createAds } from './social-ads.js';
 import { mountHiring } from './hiring.js';
 import { mountNearby } from './nearby.js';
 import { mountCommunity } from './community.js';
@@ -127,7 +128,7 @@ export function seedPrograms(db) {
   }
 }
 
-export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo, outreachMailbox = createGmailMailbox(), outreachBrain = createBrain(), outreachResolveMx, socialMeta = createMeta(), socialBrain = createSocialBrain(), socialStock = createStock(), now } = {}) {
+export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo, outreachMailbox = createGmailMailbox(), outreachBrain = createBrain(), outreachResolveMx, socialMeta = createMeta(), socialBrain = createSocialBrain(), socialStock = createStock(), socialAds = createAds(), now } = {}) {
   const UPLOAD_DIR = process.env.UPLOAD_DIR || 'data/uploads';
   // Demo accounts' addresses don't exist, so nothing is sent to them.
   const sendMail = mailer;
@@ -3388,7 +3389,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
   app.outreach = outreach;
   // The social agent: posts on PairMundo's Facebook Page and Instagram and answers their comments (social-agent.js).
   const socialAgent = mountSocial(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, meta: socialMeta, brain: socialBrain, ...(now ? { now } : {}),
-    stock: socialStock, saveMedia: (name, buf) => storage.save(name, buf, /\.mp4$/.test(name) ? 'video/mp4' : 'image/jpeg'),
+    stock: socialStock, ads: socialAds, saveMedia: (name, buf) => storage.save(name, buf, /\.mp4$/.test(name) ? 'video/mp4' : 'image/jpeg'),
     trialDays: () => trialDays(),
     appsLine: () => [liveStoreUrl(process.env.PLAY_STORE_URL) ? 'Android (Google Play)' : null, liveStoreUrl(process.env.APP_STORE_URL) ? 'iPhone (App Store)' : 'iPhone coming soon', 'the web at pairmundo.com'].filter(Boolean).join(', '),
     memberStats: () => {
