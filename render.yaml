@@ -54,6 +54,16 @@ services:
       # Where escalations and the daily summary go.
       - key: OUTREACH_NOTIFY_EMAIL
         sync: false
+      # The social agent: PairMundo's Facebook Page and Instagram (see DEPLOY.md, "Social agent"). Empty = drafts only.
+      - key: META_PAGE_ID
+        sync: false
+      - key: META_PAGE_TOKEN
+        sync: false
+      - key: META_IG_USER_ID
+        sync: false
+      # Free stock photos for Nova's posts (pexels.com/api). Empty = only the media library.
+      - key: PEXELS_API_KEY
+        sync: false
       # Optional nightly database backups to a second, private bucket (uses the S3_* endpoint and keys above).
       - key: BACKUP_BUCKET
         sync: false
