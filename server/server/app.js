@@ -3388,7 +3388,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
   app.outreach = outreach;
   // The social agent: posts on PairMundo's Facebook Page and Instagram and answers their comments (social-agent.js).
   const socialAgent = mountSocial(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, meta: socialMeta, brain: socialBrain, ...(now ? { now } : {}),
-    stock: socialStock, saveMedia: (name, buf) => storage.save(name, buf, 'image/jpeg'),
+    stock: socialStock, saveMedia: (name, buf) => storage.save(name, buf, /\.mp4$/.test(name) ? 'video/mp4' : 'image/jpeg'),
     trialDays: () => trialDays(),
     appsLine: () => [liveStoreUrl(process.env.PLAY_STORE_URL) ? 'Android (Google Play)' : null, liveStoreUrl(process.env.APP_STORE_URL) ? 'iPhone (App Store)' : 'iPhone coming soon', 'the web at pairmundo.com'].filter(Boolean).join(', '),
     memberStats: () => {

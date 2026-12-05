@@ -18,7 +18,7 @@
 // always wait for him. Without Meta connected it still plans the posts, for Badji to copy and post by hand.
 // Facebook groups stay manual: Meta removed group posting for all apps in April 2024.
 import { LIBRARY, LIBRARY_KEYS, LANGUAGES, mediaFile, usableLibrary } from './social-brain.js';
-import { composeCreative } from './social-stock.js';
+import { composeCreative, composeReel } from './social-stock.js';
 
 export const SOCIAL_AGENT_NAME = process.env.SOCIAL_AGENT_NAME || 'Nova';
 const HOME_TZ = 'Europe/Stockholm';
@@ -102,7 +102,7 @@ export const homeTime = (ymd, h, m, tz = HOME_TZ) => {
 };
 
 export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, meta, brain, now = () => new Date(),
-  memberStats = () => '', trialDays = () => 0, appsLine = () => 'the web at pairmundo.com', stock = null, saveMedia = null, compose = composeCreative }) {
+  memberStats = () => '', trialDays = () => 0, appsLine = () => 'the web at pairmundo.com', stock = null, saveMedia = null, compose = composeCreative, composeVideo = composeReel }) {
   ensureSocialSchema(db);
   const bad = (m) => new HttpError(400, m);
   const notFound = () => new HttpError(404, 'Not found.');
@@ -183,16 +183,18 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
   /** Writes posts for the free slots ahead. In approval mode they wait for Badji; on auto they're queued. */
   const stockOn = () => !!(stock && saveMedia);
   /** Prints the headline and line on the photo and saves it where Meta can fetch it. Returns its public address. */
+  const stockVideoOn = () => stockOn() && !!stock.searchVideos;
   const render = async ({ src, headline, subline, lang, format }) => {
-    const photo = await stock.download(src);
-    const buf = await compose({ photo, headline, subline, lang, format });
-    const url = await saveMedia(`social-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.jpg`, buf);
+    const file = await stock.download(src);
+    const reel = format === 'reel';
+    const buf = reel ? await composeVideo({ video: file, headline, subline, lang }) : await compose({ photo: file, headline, subline, lang, format });
+    const url = await saveMedia(`social-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.${reel ? 'mp4' : 'jpg'}`, buf);
     return /^https?:\/\//.test(url) ? url : `${publicBase()}${url}`;
   };
   /** Finds stock photos for the query, lets Claude pick one by looking at them, and makes the branded picture. */
   const stockCreative = async ({ query, headline, subline, lang, audience, format }) => {
-    const candidates = await stock.search(query, { orientation: 'portrait', count: 8 });
-    if (!candidates.length) throw new Error(`no stock photos for "${query}"`);
+    const candidates = format === 'reel' ? await stock.searchVideos(query, { count: 6 }) : await stock.search(query, { orientation: 'portrait', count: 8 });
+    if (!candidates.length) throw new Error(`no stock ${format === 'reel' ? 'videos' : 'photos'} for "${query}"`);
     let pick = null;
     try { pick = await brain.pickStock({ candidates, query, headline, audience, format }); } catch { pick = { pick: candidates[0].id }; }
     const c = candidates.find((x) => x.id === pick?.pick);
@@ -206,14 +208,14 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     const recent = db.prepare("SELECT planned_for, image, theme FROM social_posts WHERE status <> 'skipped' ORDER BY planned_for DESC LIMIT 12").all()
       .map((r) => ({ date: r.planned_for.slice(0, 10), image: r.image, theme: r.theme || '' }));
     const r = await brain.planWeek({ slots, recent, stats: memberStats(), sources: sources(), notes: notes(), trialDays: trialDays(), apps: appsLine(), playbook: playbook(),
-      languages: languages(), stock: stockOn(), library: usable(), today: ymd(), performance: performance(), music: musicOn() });
+      languages: languages(), stock: stockOn(), stockVideo: stockVideoOn(), library: usable(), today: ymd(), performance: performance(), music: musicOn() });
     const ok = new Set(usable().map((x) => x.key));
     let added = 0;
     for (const p of r?.posts || []) {
       const slot = slots.find((x) => x.id === p.slot);
       // The media must exist and be of the slot's format (or a stock photo for a post or Story); feed posts and Reels
       // need both captions, Stories none.
-      const isStock = p.image === 'stock' && stockOn() && slot?.format !== 'reel' && p.stock_query && p.headline;
+      const isStock = p.image === 'stock' && stockOn() && (slot?.format !== 'reel' || stockVideoOn()) && p.stock_query && p.headline;
       if (!slot || (!isStock && (!ok.has(p.image) || libraryItem(p.image)?.format !== slot.format))) continue;
       if (slot.format !== 'story' && (!p.caption_facebook || !p.caption_instagram)) continue;
       if (db.prepare("SELECT 1 FROM social_posts WHERE planned_for = ? AND format = ? AND status <> 'skipped'").get(slot.at, slot.format)) continue;
