@@ -190,7 +190,9 @@ It works without Meta too: then it only plans, and each post has **Copy Facebook
 
 **DMs need two more things.** In the Instagram app: Settings → Messages and story replies → Message controls → Connected tools → **Allow access to messages**. And Meta only lets an app answer people who aren't admins of the app once `pages_messaging` and `instagram_manage_messages` have **Advanced Access**: in the app's dashboard → App Review → Permissions and features, request Advanced Access for both (Meta asks for business verification and a short screen recording of the agent answering a message; it usually takes a few days). Until then, DMs show up in Admin with a suggested reply, and sending fails with a clear message, so answer those from the Meta Business Suite inbox. Meta also only allows a reply within 24 hours of the person's last message; older ones come to you.
 
-If Meta ever refuses the token (you changed your Facebook password, or removed the app), the agent pauses and emails you. Make a new token (steps 3 and 4), update `META_PAGE_TOKEN`, and press **Check the Meta connection**: it resumes by itself.
+**A token that never expires (recommended):** Page tokens made from an Explorer user token run out after about 60 days. Instead, in Business settings → Users → **System users**, give the system user the Page (full control) and the Instagram account, then **Generate token** for the app with expiry **Never** and the permissions above (plus `business_management`). Put that token in `META_PAGE_TOKEN`: Nova fetches the Page token with it by itself. The same token can also go in `META_ADS_TOKEN` if it has `ads_management` and `ads_read`.
+
+Nova checks the token once a day, shows its expiry in Admin and emails you a week before it runs out. If Meta ever refuses the token, the agent pauses and emails you. Put a new token in `META_PAGE_TOKEN`; Nova checks every 30 minutes and carries on by itself once it works (or press **Check the Meta connection**).
 
 Facebook **groups** can't be posted to by any app since Meta removed group posting in April 2024, so keep posting in groups yourself with the daily group pack.
 

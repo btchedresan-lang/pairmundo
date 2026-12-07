@@ -198,6 +198,18 @@ test('on its own: approved drafts go, new replies go without a tap, and an expir
   const t = await call('POST', '/admin/social/run', { job: 'test' });
   assert.equal(t.body.page, 'PairMundo');
   assert.equal((await call('GET', '/admin/social')).body.mode, 'auto', 'a good Meta check resumes it');
+
+  // Paused again; once Badji puts a working token on Render, it carries on by itself within 30 minutes.
+  failWith = new MetaError('Session has expired', { code: 190, status: 400 });
+  await call('POST', '/admin/social/posts', { image: 'welcome', planned_for: '2026-12-13T11:05', caption_fb: 'Hej\n\n{link}' });
+  clock = new Date('2026-12-13T10:06:00Z');
+  await app.socialAgent.postDue();
+  assert.equal((await call('GET', '/admin/social')).body.mode, 'paused');
+  failWith = null; outbox.length = 0;
+  clock = new Date('2026-12-13T10:40:00Z');
+  await app.socialAgent.tick();
+  assert.equal((await call('GET', '/admin/social')).body.mode, 'auto', 'a working token resumes it by itself');
+  assert.ok(outbox.some((m) => /Running again/.test(m.subject)));
 });
 
 test('admin: own posts, slot settings and bad input', async () => {
@@ -216,6 +228,7 @@ test('the Meta client: posts a photo, waits for the Instagram container and read
   const calls = [];
   const fetchImpl = async (url, opts = {}) => {
     const u = new URL(url); const body = opts.body ? Object.fromEntries(new URLSearchParams(opts.body)) : Object.fromEntries(u.searchParams);
+    if (u.pathname.endsWith('/me')) return { ok: true, status: 200, json: async () => ({ id: 'page1' }) }; // a Page token
     calls.push({ method: opts.method || 'GET', path: u.pathname, body });
     const json = (x) => ({ ok: true, status: 200, json: async () => x });
     if (u.pathname.endsWith('/page1/photos')) return json({ id: 'ph1', post_id: 'page1_9' });
@@ -327,6 +340,7 @@ test('the Meta client: Reels upload by link, Stories go through an unpublished p
   const calls = [];
   const fetchImpl = async (url, opts = {}) => {
     const u = new URL(url); const body = opts.body ? Object.fromEntries(new URLSearchParams(opts.body)) : Object.fromEntries(u.searchParams);
+    if (u.pathname.endsWith('/me')) return { ok: true, status: 200, json: async () => ({ id: 'page1' }) }; // a Page token
     calls.push({ host: u.host, path: u.pathname, body, headers: opts.headers || {} });
     const json = (x) => ({ ok: true, status: 200, json: async () => x });
     if (u.pathname.endsWith('/page1/video_reels')) return json(body.upload_phase === 'start' ? { video_id: 'v1' } : { success: true });
