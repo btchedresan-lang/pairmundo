@@ -2,7 +2,8 @@
 // reply to them and hide spam. The social agent (social-agent.js) decides what to do; this file only talks to Meta.
 //
 //   META_PAGE_ID       the Facebook Page's ID (Page → About → Page transparency, or Graph API Explorer)
-//   META_PAGE_TOKEN    a long-lived Page access token with pages_manage_posts, pages_manage_engagement,
+//   META_PAGE_TOKEN    a Business Manager system user's token (never expires; the Page token is fetched with it), or a
+//                      long-lived Page access token, with pages_manage_posts, pages_manage_engagement,
 //                      pages_read_engagement, pages_read_user_engagement, and for Instagram instagram_basic,
 //                      instagram_content_publish and instagram_manage_comments; for DMs also pages_messaging and instagram_manage_messages
 //   META_IG_USER_ID    the Instagram professional account linked to the Page (optional: Facebook only without it)
@@ -21,8 +22,22 @@ export function createMeta({ pageId = process.env.META_PAGE_ID, pageToken = proc
   version = process.env.META_GRAPH_VERSION || 'v25.0', fetchImpl = (...a) => fetch(...a), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   if (!pageId || !pageToken) return null;
   const base = `https://graph.facebook.com/${version}`;
-  const call = async (method, path, params = {}) => {
-    const body = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)])), access_token: pageToken });
+  // META_PAGE_TOKEN may be the Page token itself, or a token for someone who manages the Page: best a Business Manager
+  // system user's token, which never expires. Then the Page token is fetched with it once (it never expires either).
+  let token = pageToken; let tokenKind = null;
+  const pageTokenReady = async () => {
+    if (tokenKind) return;
+    const me = await raw('GET', 'me', { fields: 'id' }, pageToken);
+    if (String(me.id) === String(pageId)) { tokenKind = 'page'; return; }
+    let page = null;
+    try { page = await raw('GET', pageId, { fields: 'access_token' }, pageToken); } catch (e) { if (!e.auth) throw e; }
+    if (!page?.access_token) {
+      throw new MetaError("META_PAGE_TOKEN belongs to a person or system user that can't manage the Page. Give the system user the Page (full control) in Business settings, or use the Page token from me/accounts.", { code: 190 });
+    }
+    token = page.access_token; tokenKind = 'system user or person';
+  };
+  const raw = async (method, path, params, tok) => {
+    const body = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)])), access_token: tok });
     const res = method === 'GET' ? await fetchImpl(`${base}/${path}?${body}`) : await fetchImpl(`${base}/${path}`, { method, body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
     let data = null;
     try { data = await res.json(); } catch { /* not JSON */ }
@@ -32,6 +47,7 @@ export function createMeta({ pageId = process.env.META_PAGE_ID, pageToken = proc
     }
     return data;
   };
+  const call = async (method, path, params = {}) => { await pageTokenReady(); return raw(method, path, params, token); };
   let igName = null;
   const igUsername = async () => {
     if (!igUserId) return null;
@@ -42,14 +58,21 @@ export function createMeta({ pageId = process.env.META_PAGE_ID, pageToken = proc
   return {
     pageId, igUserId: igUserId || null,
     async verify() {
+      tokenKind = null; token = pageToken; // check afresh: the token may have been replaced or revoked
       const page = await call('GET', pageId, { fields: 'name' });
-      // A Page token answers "me" as the Page itself. A user token (the one in the Explorer's Access Token box) answers as
-      // a person, and Meta then refuses comments and posting, so say it plainly here instead of failing later.
-      const me = await call('GET', 'me', { fields: 'id' });
-      if (String(me.id) !== String(pageId)) {
-        throw new MetaError("META_PAGE_TOKEN is a user token, not the Page token. In the Graph API Explorer run me/accounts and copy the access_token shown next to the Page in the result.", { code: 190 });
-      }
-      return { page: page.name, instagram: igUserId ? await igUsername() : null };
+      return { page: page.name, instagram: igUserId ? await igUsername() : null, token: tokenKind };
+    },
+    /**
+     * When the token in META_PAGE_TOKEN stops working, in ms since 1970: the earlier of its expiry and its data-access
+     * expiry; 0 when it never expires; null when Meta won't say.
+     */
+    async tokenExpiry() {
+      try {
+        const d = (await raw('GET', 'debug_token', { input_token: pageToken }, pageToken)).data || {};
+        if (d.is_valid === false) return Date.now() - 1;
+        const at = [d.expires_at, d.data_access_expires_at].map(Number).filter((n) => n > 0);
+        return at.length ? Math.min(...at) * 1000 : 0;
+      } catch { return null; }
     },
     /** A feed post, Story or Reel on the Page. imageUrl (a JPEG, or an MP4 for a Reel) must be public: Meta downloads it. */
     async publishFacebook({ caption, imageUrl, format = 'post' }) {

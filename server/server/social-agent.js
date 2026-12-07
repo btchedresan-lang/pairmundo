@@ -149,7 +149,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     if (mode() === 'paused') return;
     set('mode_before_pause', mode()); set('mode', 'paused'); set('paused_reason', why);
     event('paused', why);
-    tellBadji('Paused', `${SOCIAL_AGENT_NAME} paused itself.\n\n${why}\n\nWhen it's fixed, press Resume in Admin.`);
+    tellBadji('Paused', `${SOCIAL_AGENT_NAME} paused itself.\n\n${why}\n\nWhen it's fixed, press Resume in Admin${/Meta refused/.test(why) ? ', or wait: it carries on by itself once the token works' : ''}.`);
   };
   const resume = (by) => {
     set('mode', get('mode_before_pause') || 'approval'); set('paused_reason', null);
@@ -157,7 +157,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     event('mode', `Resumed by ${by}.`);
   };
   const failed = (e, what) => {
-    if (e?.auth) pause(`Meta refused ${what}: ${e.message}. The Page token has probably expired or lost a permission: make a new one and update META_PAGE_TOKEN on Render.`);
+    if (e?.auth) pause(`Meta refused ${what}: ${e.message}. The Page token has probably expired or lost a permission: put a new one (a system user token never expires) in META_PAGE_TOKEN on Render. ${SOCIAL_AGENT_NAME} checks every 30 minutes and carries on by itself once it works.`);
   };
 
   // ---------- posts ----------
@@ -691,6 +691,20 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     if (running || process.env.SOCIAL_OFF) return;
     running = true;
     try {
+      // Paused because Meta refused the token: every 30 minutes, check whether a new one works and carry on by itself.
+      if (meta && mode() === 'paused' && /Meta refused/.test(get('paused_reason') || '') && now().getTime() - Date.parse(get('token_retry_at') || 0) >= 30 * 60000) {
+        set('token_retry_at', iso());
+        try { set('meta_check', JSON.stringify({ ...(await meta.verify()), at: iso() })); resume('itself: the Meta token works again'); tellBadji('Running again', `${SOCIAL_AGENT_NAME} checked the Meta token, it works again, so it carried on by itself.`); } catch { /* still refused */ }
+      }
+      // Once a day: warn a week before the Meta token runs out, so it never stops by surprise.
+      if (meta?.tokenExpiry) await once('token_check_on', async () => {
+        const at = await meta.tokenExpiry();
+        set('token_expires_at', at == null ? null : at ? new Date(at).toISOString() : 'never');
+        if (at && at - now().getTime() < 7 * 86400000 && get('token_warned_for') !== String(at)) {
+          set('token_warned_for', String(at));
+          tellBadji('The Meta token runs out soon', `META_PAGE_TOKEN stops working on ${new Date(at).toUTCString()}. Make a token that never expires (a system user token from Business settings → System users → Generate token) and put it in META_PAGE_TOKEN on Render. ${SOCIAL_AGENT_NAME} picks it up by itself.`);
+        }
+      });
       if (mode() !== 'paused') {
         // Fridays it plans the week ahead; and whenever nothing is planned for the next 3 days, it plans at once.
         const soon = db.prepare("SELECT COUNT(*) n FROM social_posts WHERE status IN ('draft', 'queued') AND planned_for > ? AND planned_for <= ?")
@@ -724,7 +738,7 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     return { posts, held, drafts, failed: failedN, total: posts + held + drafts + failedN };
   };
   const status = () => ({
-    name: SOCIAL_AGENT_NAME, ai: !!brain.ai, mode: mode(), paused_reason: get('paused_reason'), mode_before_pause: get('mode_before_pause'),
+    name: SOCIAL_AGENT_NAME, ai: !!brain.ai, mode: mode(), paused_reason: get('paused_reason'), token_expires_at: get('token_expires_at'), mode_before_pause: get('mode_before_pause'),
     meta: meta ? { page_id: meta.pageId, instagram: !!meta.igUserId, checked: JSON.parse(get('meta_check') || 'null') } : null,
     languages: languages(), all_languages: LANGUAGES, stock: stockOn(),
     slots: slotsText(), reel_slots: reelSlots(), story_slots: storySlots(), dms: dmsOn(), notes: notes(), notify_email: notifyTo(), replies_per_hour: Number(get('replies_per_hour')) || MAX_REPLIES_HOUR,
