@@ -134,3 +134,30 @@ test('ads: nothing without a budget; then the best posts are boosted with a desi
   assert.equal((await call('POST', `/admin/social/ads/${s.boosts[1].id}`, { action: 'stop' })).status, 200);
   assert.deepEqual(stopped, ['c2', 'c1']);
 });
+
+test('ads: a 70/30 country split sends each boost to one country, in a language it reads, furthest below its share first', async () => {
+  assert.equal((await call('POST', '/admin/social/settings', { ads_family_countries: 'DE 70, SE 40' })).status, 400);
+  assert.equal((await call('POST', '/admin/social/settings', { ads_family_countries: 'de:70%, SE 30' })).status, 200);
+  let s = (await call('GET', '/admin/social')).body.ads;
+  assert.equal(s.family_countries, 'DE 70%, SE 30%');
+  const ins = db.prepare("INSERT INTO social_posts (planned_for, format, lang, audience, theme, image, caption_fb, caption_ig, status, fb_id, published_at, metrics) VALUES (?, 'post', ?, 'family', ?, 'welcome', 'x', 'x', 'published', ?, ?, ?)");
+  ins.run('2026-12-10T18:30:00Z', 'sv', 'Familjer i Täby', 'page1_4', '2026-12-10T18:30:00Z', JSON.stringify({ facebook: { likes: 80, comments: 9, shares: 5 } }));
+  ins.run('2026-12-10T19:30:00Z', 'de', 'Familien in München', 'page1_5', '2026-12-10T19:30:00Z', JSON.stringify({ facebook: { likes: 20, comments: 2, shares: 1 } }));
+  clock = new Date('2026-12-12T09:30:00Z'); spent = 0; results = {};
+  // This month so far only Sweden had boosts, so Germany is furthest below its 70%: the German post goes, in DE only,
+  // although the Swedish post scored higher (Germans don't read Swedish).
+  await app.socialAgent.runAds();
+  assert.equal(boosts.length, 3);
+  assert.equal(boosts[2].postId, 'page1_5');
+  assert.deepEqual(boosts[2].countries, ['DE']);
+  assert.deepEqual(boosts[2].audience.countries, ['DE']);
+  assert.deepEqual(audiences.at(-1).defaults, ['DE']);
+  // Germany is still behind, but has no other post it can read, so the next boost goes to Sweden.
+  clock = new Date('2026-12-13T09:30:00Z');
+  await app.socialAgent.runAds();
+  assert.equal(boosts.length, 4);
+  assert.equal(boosts[3].postId, 'page1_4');
+  assert.deepEqual(boosts[3].countries, ['SE']);
+  s = (await call('GET', '/admin/social')).body.ads;
+  assert.deepEqual(s.boosts.slice(0, 2).map((b) => b.country), ['SE', 'DE']);
+});

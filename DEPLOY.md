@@ -173,7 +173,7 @@ Admin → **Nova** (the social agent) runs PairMundo's own Facebook Page and Ins
 1. In [Business settings](https://business.facebook.com/settings) → Users → **System users**, add one (Admin). Press **Assign assets** and give it the PairMundo **ad account** (Manage campaigns) and the **Page**. Under Accounts → Apps, also add the PairMundo social agent app to the system user.
 2. Press **Generate token**, pick the app, and tick `ads_management`, `ads_read`, `business_management`, `pages_read_engagement` and `pages_show_list`. A system user token doesn't expire.
 3. On Render add `META_ADS_TOKEN` (that token) and `META_AD_ACCOUNT_ID` (Business settings → Accounts → Ad accounts, like `act_1234567890`).
-4. In Admin → Nova → Settings, set the **monthly budget** (in the ad account's currency) and the countries to advertise in. Budget 0 stops all ads.
+4. In Admin → Nova → Settings, set the **monthly budget** (in the ad account's currency) and the countries to advertise in, with a share of the budget each if you like (`DE 70, SE 30`; no shares means an even split). Each boost runs in one country, with a post in a language people there read, so the daily email can compare cost per sign-up by country. Budget 0 stops all ads.
 
 The budget counts everything the ad account spends, including ads you make by hand.
 

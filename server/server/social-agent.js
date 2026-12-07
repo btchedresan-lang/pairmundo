@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS social_ads (
   add('social_comments', 'reply_orig');
   add('social_posts', 'format', "TEXT NOT NULL DEFAULT 'post'"); // post | reel | story
   add('social_comments', 'kind', "TEXT NOT NULL DEFAULT 'comment'"); // comment | dm
+  add('social_ads', 'country'); // the one country a boost ran in, so each country's cost per sign-up can be compared
   add('social_comments', 'thread_id');
   // A stock photo Nova made into a branded picture: the photo's address, who took it, and the words printed on it.
   add('social_posts', 'stock_src'); add('social_posts', 'stock_credit'); add('social_posts', 'headline'); add('social_posts', 'subline'); add('social_posts', 'music_id'); add('social_posts', 'music_title');
@@ -220,8 +221,11 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     if (!slots.length) return { added: 0 };
     const recent = db.prepare("SELECT planned_for, image, theme FROM social_posts WHERE status <> 'skipped' ORDER BY planned_for DESC LIMIT 12").all()
       .map((r) => ({ date: r.planned_for.slice(0, 10), image: r.image, theme: r.theme || '' }));
+    // Countries Nova advertises in need family posts in a language people there read, so those languages are planned too.
+    const adMarkets = ads && adsBudget() ? countryShares().map((x) => ({ ...x, langs: ['en', ...(COUNTRY_LANGS[x.country] || [])] })) : [];
     const r = await brain.planWeek({ slots, recent, stats: memberStats(), sources: sources(), notes: notes(), trialDays: trialDays(), apps: appsLine(), playbook: playbook(),
-      languages: languages(), stock: stockOn(), stockVideo: stockVideoOn(), library: usable(), today: ymd(), performance: performance(), music: musicOn() });
+      languages: [...new Set([...languages(), ...adMarkets.flatMap((m) => m.langs).filter((l) => LANGUAGES[l])])], stock: stockOn(), stockVideo: stockVideoOn(), library: usable(), today: ymd(), performance: performance(), music: musicOn(),
+      adMarkets });
     const ok = new Set(usable().map((x) => x.key));
     let added = 0;
     for (const p of r?.posts || []) {
@@ -514,8 +518,35 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
   // it stops by itself even if PairMundo is down. The cap counts everything the ad account spent this month.
   const BOOST_DAYS = 5; const MAX_BOOSTS = 2;
   const adsBudget = () => Math.max(0, Number(get('ads_budget')) || 0);
-  const countryList = (key, def) => String(get(key) ?? def).split(',').map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z]{2}$/.test(x));
-  const familyCountries = () => countryList('ads_family_countries', 'SE');
+  // Badji's countries, optionally with a share of the budget each, like "DE 70, SE 30". Without shares they split evenly.
+  const countryShares = () => {
+    const out = [];
+    for (const part of String(get('ads_family_countries') ?? 'SE').split(',')) {
+      const m = part.trim().toUpperCase().match(/^([A-Z]{2})(?:[\s:=]+(\d+(?:\.\d+)?)%?)?$/);
+      if (m && !out.some((x) => x.country === m[1])) out.push({ country: m[1], weight: m[2] == null ? null : Number(m[2]) });
+    }
+    if (!out.length) out.push({ country: 'SE', weight: null });
+    const given = out.filter((x) => x.weight != null); const rest = out.length - given.length;
+    const left = Math.max(0, 100 - given.reduce((t, x) => t + x.weight, 0));
+    for (const x of out) if (x.weight == null) x.weight = given.length ? (rest ? left / rest : 0) : 100 / out.length;
+    const total = out.reduce((t, x) => t + x.weight, 0) || 1;
+    return out.map((x) => ({ country: x.country, share: x.weight / total }));
+  };
+  const sharesText = () => countryShares().map((x) => `${x.country} ${Math.round(x.share * 100)}%`).join(', ');
+  // Which post languages people in a country read: its own, plus English.
+  const COUNTRY_LANGS = { SE: ['sv'], DE: ['de'], AT: ['de'], CH: ['de', 'fr'], NO: ['no'], DK: ['da'], NL: ['nl'], BE: ['nl', 'fr'], FR: ['fr'], ES: ['es'], PT: ['pt'], FI: ['sv'] };
+  const readsIn = (country, lang) => !lang || lang === 'en' || (COUNTRY_LANGS[country] || []).includes(lang);
+  /** Countries in the order the next boost should go: the one furthest below its share of this month's boost money first. */
+  const countryQueue = () => {
+    const shares = countryShares();
+    const month = new Date(now().getTime()); const since = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), 1)).toISOString();
+    const committed = Object.fromEntries(shares.map((x) => [x.country, 0]));
+    for (const a of adRows(`status <> 'failed' AND started_at >= '${since}' AND country IS NOT NULL`)) {
+      if (a.country in committed) committed[a.country] += a.status === 'active' ? a.daily * BOOST_DAYS : a.spend;
+    }
+    const total = Object.values(committed).reduce((t, n) => t + n, 0);
+    return shares.map((x) => ({ ...x, gap: x.share - (total ? committed[x.country] / total : 0) })).filter((x) => x.share > 0).sort((a, b) => b.gap - a.gap);
+  };
   const adRows = (where = "status = 'active'") => db.prepare(`SELECT * FROM social_ads WHERE ${where} ORDER BY started_at DESC`).all();
   const money = (n, cur = get('ads_currency') || 'SEK') => `${Math.round(n)} ${cur}`;
   const endAd = (a, status, reason) => db.prepare('UPDATE social_ads SET status = ?, reason = ?, updated_at = ? WHERE id = ?').run(status, reason, iso(), a.id);
@@ -562,14 +593,26 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     if (spent + promised + daily * BOOST_DAYS > budget) return { done, waiting: 'budget' };
     // Only host families pay, so only family posts are boosted, to parents: the best of the last 2 weeks (at least a day
     // old, so it has results) that wasn't boosted yet.
+    // Each boost runs in one country, so cost per sign-up can be compared between them. The country furthest below its
+    // share of the budget goes first, with a post in a language people there read.
     const boosted = new Set(adRows('1 = 1').map((a) => a.post_id));
-    const best = db.prepare("SELECT * FROM social_posts WHERE status IN ('published', 'partial') AND fb_id IS NOT NULL AND format <> 'story' AND audience = 'family' AND published_at BETWEEN ? AND ?")
+    const candidates = db.prepare("SELECT * FROM social_posts WHERE status IN ('published', 'partial') AND fb_id IS NOT NULL AND format <> 'story' AND audience = 'family' AND published_at BETWEEN ? AND ?")
       .all(new Date(now().getTime() - 14 * 86400000).toISOString(), new Date(now().getTime() - 86400000).toISOString())
       .filter((p) => !boosted.has(p.id)).map((p) => ({ ...p, pts: score(metricsOf(p)) + 10 * signupsFor(sourceKey(p)) }))
-      .filter((p) => p.pts > 0).sort((a, b) => b.pts - a.pts)[0];
+      .filter((p) => p.pts > 0).sort((a, b) => b.pts - a.pts);
+    let best = null; let country = null; const missed = [];
+    for (const q of countryQueue()) {
+      best = candidates.find((p) => readsIn(q.country, p.lang));
+      if (best) { country = q.country; break; }
+      missed.push(q.country);
+    }
+    if (missed.length) {
+      const key = `ads_missed_${missed.join('_')}`;
+      if (get(key) !== ymd()) { set(key, ymd()); event('ads', `No recent family post in a language ${missed.join(' or ')} reads, so ${best ? `this boost goes to ${country} instead` : 'nothing was boosted'}. Nova will plan some.`); }
+    }
     if (!best) return { done, waiting: 'posts' };
     const ends = new Date(now().getTime() + BOOST_DAYS * 86400000);
-    const defaults = familyCountries();
+    const defaults = [country];
     // The audience: designed for this post, learning from how earlier audiences did, then looked up at Meta.
     let audience = null; let note = 'Broad: your countries only.';
     try {
@@ -588,17 +631,26 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
       const ids = await ads.boost({ postId: best.fb_id, name: `Nova: ${String(best.theme || best.image).slice(0, 60)}`, dailyMinor: daily * 100, endTime: ends.toISOString(),
         countries: defaults, ageMin: 25, ageMax: 55, audience });
       if (ids.used && ids.used !== 'precise') note = `Broad: your countries only (${ids.used.replace(/^broad \(|\)$/g, '')})`;
-      db.prepare('INSERT INTO social_ads (post_id, campaign_id, adset_id, ad_id, daily, currency, started_at, ends_at, signups_start, targeting, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-        .run(best.id, ids.campaign_id, ids.adset_id, ids.ad_id, daily, get('ads_currency'), iso(), ends.toISOString(), signupsFor(sourceKey(best)), str(note, 1000), iso());
-      event('ads', `Boosting "${best.theme || best.image}" for ${BOOST_DAYS} days at ${money(daily)} a day. Audience: ${note}`);
+      db.prepare('INSERT INTO social_ads (post_id, campaign_id, adset_id, ad_id, daily, currency, started_at, ends_at, signups_start, targeting, country, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(best.id, ids.campaign_id, ids.adset_id, ids.ad_id, daily, get('ads_currency'), iso(), ends.toISOString(), signupsFor(sourceKey(best)), str(note, 1000), country, iso());
+      event('ads', `Boosting "${best.theme || best.image}" in ${country} for ${BOOST_DAYS} days at ${money(daily)} a day. Audience: ${note}`);
       done.push(`boosted ${best.id}`);
     } catch (e) {
-      db.prepare("INSERT INTO social_ads (post_id, daily, currency, status, started_at, ends_at, reason, updated_at) VALUES (?,?,?,'failed',?,?,?,?)")
-        .run(best.id, daily, get('ads_currency'), iso(), iso(), str(e.message, 300), iso());
+      db.prepare("INSERT INTO social_ads (post_id, daily, currency, status, started_at, ends_at, reason, country, updated_at) VALUES (?,?,?,'failed',?,?,?,?,?)")
+        .run(best.id, daily, get('ads_currency'), iso(), iso(), str(e.message, 300), country, iso());
       event('error', `Boosting a post failed: ${e.message}`);
       if (e?.auth) tellBadji('Nova couldn\'t run an ad', `Meta refused: ${e.message}\n\nCheck META_ADS_TOKEN and that the system user has the ad account and the Page.`);
     }
     return { done };
+  };
+  /** Spend, clicks and sign-ups per country, for comparing cost per sign-up. */
+  const countryBreakdown = (rows) => {
+    const m = new Map();
+    for (const a of rows) {
+      const c = a.country || '?'; const x = m.get(c) || { country: c, boosts: 0, spend: 0, clicks: 0, signups: 0 };
+      x.boosts += 1; x.spend += a.spend; x.clicks += a.clicks; x.signups += a.signups; m.set(c, x);
+    }
+    return [...m.values()].sort((a, b) => b.spend - a.spend);
   };
   /** One paragraph on this month's ads for the emails. */
   const adsSummary = () => {
@@ -606,7 +658,8 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     const since = new Date(now().getTime() - 31 * 86400000).toISOString();
     const rows = adRows(`status <> 'failed' AND started_at >= '${since}'`);
     const spend = rows.reduce((t, a) => t + a.spend, 0); const clicks = rows.reduce((t, a) => t + a.clicks, 0); const signups = rows.reduce((t, a) => t + a.signups, 0);
-    return `Ads: ${money(Number(get('ads_spent_month')) || 0)} of ${money(adsBudget())} spent this month. Boosts in the last 31 days: ${rows.length}, ${money(spend)}, ${clicks} clicks${clicks ? ` (${money(spend / clicks)} each)` : ''}, ${signups} sign-ups${signups ? ` (${money(spend / signups)} each)` : ''}.`;
+    const byCountry = countryBreakdown(rows);
+    return `Ads: ${money(Number(get('ads_spent_month')) || 0)} of ${money(adsBudget())} spent this month (split ${sharesText()}). Boosts in the last 31 days: ${rows.length}, ${money(spend)}, ${clicks} clicks${clicks ? ` (${money(spend / clicks)} each)` : ''}, ${signups} sign-ups${signups ? ` (${money(spend / signups)} each)` : ''}.${byCountry.length > 1 ? ` By country: ${byCountry.map((c) => `${c.country} ${money(c.spend)}, ${c.signups} sign-ups${c.signups ? ` (${money(c.spend / c.signups)} each)` : ''}`).join('; ')}.` : ''}`;
   };
 
   // ---------- daily summary ----------
@@ -683,7 +736,8 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
     playbook: playbook(),
     lessons: db.prepare('SELECT id, summary, slot_advice, by, created_at FROM social_lessons ORDER BY id DESC LIMIT 8').all(),
     library: LIBRARY.map((x) => ({ ...x, url: imageUrl(x.key), thumb: thumbOf(x.key) })), retired: retired(),
-    ads: ads ? { budget: adsBudget(), currency: get('ads_currency') || null, spent_month: Number(get('ads_spent_month')) || 0, family_countries: familyCountries().join(', '),
+    ads: ads ? { budget: adsBudget(), currency: get('ads_currency') || null, spent_month: Number(get('ads_spent_month')) || 0, family_countries: sharesText(),
+      by_country: countryBreakdown(adRows(`status <> 'failed' AND started_at >= '${new Date(now().getTime() - 31 * 86400000).toISOString()}'`)),
       boost_days: BOOST_DAYS,
       boosts: db.prepare('SELECT a.*, p.theme, p.image, p.fb_url FROM social_ads a LEFT JOIN social_posts p ON p.id = a.post_id ORDER BY a.id DESC LIMIT 20').all() } : null,
     events: db.prepare('SELECT kind, body, created_at FROM social_events ORDER BY id DESC LIMIT 25').all(),
@@ -738,11 +792,18 @@ export function mountSocial(app, api, { db, wrap, requireRole, HttpError, str, n
       set('ads_budget', Math.round(n));
       event('ads', `${req.user.name || 'The admin'} set the monthly ad budget to ${money(n)}.`);
     }
-    for (const k of ['ads_family_countries']) {
-      if (!(k in b)) continue;
-      const list = String(b[k] || '').split(/[\s,]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
-      if (!list.length || list.some((x) => !/^[A-Z]{2}$/.test(x))) throw bad('Countries are two-letter codes, like SE, DE, ES.');
-      set(k, [...new Set(list)].join(','));
+    if ('ads_family_countries' in b) {
+      // "DE 70, SE 30", "DE:70%, SE:30" or just "SE, DE" (an even split).
+      const parts = String(b.ads_family_countries || '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean)
+        .map((x) => x.match(/^([A-Z]{2})(?:[\s:=]+(\d+(?:\.\d+)?)\s*%?)?$/));
+      if (!parts.length || parts.some((m) => !m)) throw bad('Countries are two-letter codes, with a share of the budget if you like: "DE 70, SE 30".');
+      const sum = parts.reduce((t, m) => t + (m[2] ? Number(m[2]) : 0), 0);
+      if (sum > 100.5) throw bad('The shares add up to more than 100%.');
+      if (parts.every((m) => m[2]) && Math.abs(sum - 100) > 0.5) throw bad('The shares should add up to 100%.');
+      const seen = new Set(); const out = [];
+      for (const m of parts) if (!seen.has(m[1])) { seen.add(m[1]); out.push(m[2] ? `${m[1]} ${Number(m[2])}` : m[1]); }
+      set('ads_family_countries', out.join(','));
+      event('ads', `${req.user.name || 'The admin'} set the ad countries to ${sharesText()}.`);
     }
     if ('replies_per_hour' in b) {
       const n = Number(b.replies_per_hour);
