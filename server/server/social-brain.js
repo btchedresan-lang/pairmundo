@@ -137,7 +137,7 @@ export function createSocialBrain({ client } = {}) {
   };
   return {
     ai: true,
-    async planWeek({ slots, recent, stats, sources, notes, trialDays, apps, playbook, languages = ['en', 'sv'], stock = false, stockVideo = false, performance = '', music = false, library = usableLibrary(), today = new Date().toISOString().slice(0, 10) }) {
+    async planWeek({ slots, recent, stats, sources, notes, trialDays, apps, playbook, languages = ['en', 'sv'], stock = false, stockVideo = false, performance = '', music = false, library = usableLibrary(), today = new Date().toISOString().slice(0, 10), adMarkets = [] }) {
       return ask({ system: `You run PairMundo's own Facebook Page and Instagram account: you plan and write the posts. Badji, the co-founder, approves or lets you publish.\n\n${facts({ trialDays, apps })}\n\n${VOICE}`,
         format: PLAN_SCHEMA(library), effort: 'medium', user: `Today is ${today}. Plan one item for each of these slots (keep each slot's id exactly). Each slot has a format: a feed post, a Reel or a Story, and must use media of that format: ${slots.map((x) => `${x.id} (${x.label}, ${x.format || 'post'})`).join('; ')}.
 Media you can use (key, format, language on it, audience, what it shows):
@@ -156,6 +156,7 @@ Live numbers: ${stats}
 What brought sign-ups from earlier posts: ${sources || 'no data yet'}
 What performed best and worst (score = likes + 2 × comments + 3 × shares + 3 × saves, plus 10 per sign-up; reach and views where Instagram gives them):
 ${performance || 'no results yet'}
+${adMarkets.length ? `Paid ads boost our best recent family posts to host families in: ${adMarkets.map((m) => `${m.country} (${Math.round(m.share * 100)}% of the ad budget; reads ${m.langs.map((l) => LANGUAGES[l] || l).join(' or ')})`).join(', ')}. So every week include at least two strong family posts or Reels each of those countries can read, most of them in the country's own language (stock media works for languages the library lacks).` : ''}
 ${notes ? `Badji's notes for the agent: ${notes}` : ''}
 ${playbook ? `Your playbook, lessons from earlier weeks (follow them; Badji's notes win if they disagree):\n${playbook}` : ''}
 For "theme", one short line on the angle (in English).` });
