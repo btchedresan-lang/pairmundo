@@ -401,3 +401,34 @@ test('pipeline tracking: any reply is "replied"; a booked call moves them to mee
   assert.equal(l.stage, 'signed');
   assert.ok(l.ambassador_id);
 });
+
+test('every agency on PairMundo is in the pipeline: unlinked ones get a record, hand-moved leads get linked, demo and paused ones stay out', async () => {
+  const a1 = user('boss@oldtimers.test', 'agency', 'Old Timers Au Pair');
+  db.prepare("INSERT INTO ambassadors (code, name, country, kind, user_id, network_side, created_at) VALUES ('OLDTIMERS', 'Old Timers Au Pair', 'SE', 'agency', ?, 'sending', '2026-03-01 10:00:00')").run(a1);
+  // Badji moved this lead to signed by hand, but the agency signed up with a Gmail address under a slightly different name.
+  db.prepare("INSERT INTO partner_leads (name, email, stage, website) VALUES ('Handmoved Agency AB', 'info@handmoved.test', 'signed', 'handmoved.test')").run();
+  const a2 = user('handmoved.owner@gmail.com', 'agency', 'Handmoved');
+  db.prepare("INSERT INTO ambassadors (code, name, kind, user_id, website) VALUES ('HANDMOVED', 'Handmoved', 'agency', ?, 'https://handmoved.test')").run(a2);
+  db.prepare("INSERT INTO ambassadors (code, name, kind, invite_email) VALUES ('PENDINGINV', 'Pending Invite Agency', 'agency', 'hi@pendinginv.test')").run();
+  db.prepare("INSERT INTO ambassadors (code, name, kind, demo) VALUES ('DEMOAG', 'Demo Agency', 'agency', 1)").run();
+  db.prepare("INSERT INTO ambassadors (code, name, kind, active) VALUES ('PAUSEDAG', 'Paused Agency', 'agency', 0)").run();
+  await call(admin, 'GET', '/pipeline');
+  const byCode = (code) => db.prepare('SELECT l.* FROM partner_leads l JOIN ambassadors a ON a.id = l.ambassador_id WHERE a.code = ?').all(code);
+  const old = byCode('OLDTIMERS');
+  assert.equal(old.length, 1);
+  assert.equal(old[0].stage, 'signed');
+  assert.equal(old[0].kind, 'sending');
+  assert.equal(old[0].signed_at, '2026-03-01 10:00:00');
+  assert.equal(old[0].email, 'boss@oldtimers.test');
+  assert.equal(byCode('HANDMOVED').length, 1);
+  assert.equal(byCode('HANDMOVED')[0].name, 'Handmoved Agency AB');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM partner_leads WHERE name = 'Handmoved'").get().n, 0);
+  assert.equal(byCode('PENDINGINV').length, 1);
+  assert.equal(byCode('DEMOAG').length, 0);
+  assert.equal(byCode('PAUSEDAG').length, 0);
+  // No agency without a record, and running it again adds nothing.
+  const before = db.prepare('SELECT COUNT(*) n FROM partner_leads').get().n;
+  await call(admin, 'GET', '/pipeline');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM partner_leads').get().n, before);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM ambassadors a WHERE a.kind = 'agency' AND a.demo = 0 AND a.active = 1 AND NOT EXISTS (SELECT 1 FROM partner_leads l WHERE l.ambassador_id = a.id)").get().n, 0);
+});
