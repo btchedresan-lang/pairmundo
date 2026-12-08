@@ -369,7 +369,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       if (!Number.isNaN(d.getTime())) {
         let h = Number(when[2]) % 12; if (/pm/i.test(when[4])) h += 12;
         at = `${d.toISOString().slice(0, 10)} ${String(h).padStart(2, '0')}:${when[3] || '00'}`;
-        label = subject.split('@')[1]?.replace(/\(Badji[^)]*\)\s*$/, '').trim() || at;
+        label = subject.slice(subject.indexOf('@') + 1).replace(/\s*\((?:Badji|[^()]*@)[^()]*\)\s*$/i, '').trim() || at;
       }
     }
     return { canceled, name, email, guests, at, label };
@@ -387,6 +387,23 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
         if (same) return same;
       }
     }
+    // Not in Mundi's conversations: any partner in the pipeline, including agencies onboarded another way.
+    const viaLead = (lead) => db.prepare('SELECT * FROM outreach_threads WHERE lead_id = ? ORDER BY id DESC').get(lead.id)
+      || newThread({ leadId: lead.id, ambassadorId: lead.ambassador_id ?? null, email: lead.email || b.email || b.guests[0], purpose: lead.ambassador_id ? 'manage' : 'prospect' });
+    for (const e of [b.email, ...b.guests].filter(Boolean)) {
+      const dom = domainOf(e); const work = dom && !FREEMAIL.has(dom);
+      const amb = db.prepare(`SELECT a.id FROM ambassadors a LEFT JOIN users u ON u.id = a.user_id WHERE a.kind = 'agency'
+        AND (lower(u.email) = ? OR lower(a.contact) = ? OR lower(a.invite_email) = ?)`).get(e, e, e);
+      const lead = (amb && db.prepare('SELECT * FROM partner_leads WHERE ambassador_id = ?').get(amb.id))
+        || (work && db.prepare("SELECT * FROM partner_leads WHERE lower(email) LIKE ? ORDER BY id DESC").get(`%@${dom}`))
+        || (work && db.prepare('SELECT * FROM partner_leads WHERE website IS NOT NULL').all().find((l) => siteHost(l.website) === dom));
+      if (lead) return viaLead(lead);
+    }
+    const key = nameKey(b.name || '');
+    if (key.length >= 5) {
+      const named = db.prepare('SELECT * FROM partner_leads').all().filter((l) => { const k = nameKey(l.name || ''); return k.length >= 5 && (key.includes(k) || k.includes(key)); });
+      if (named.length === 1) return viaLead(named[0]);
+    }
     if (b.name && b.name.length >= 4) {
       const like = `%${b.name}%`;
       const hits = db.prepare(`SELECT DISTINCT t.* FROM outreach_threads t LEFT JOIN partner_leads l ON l.id = t.lead_id
@@ -401,9 +418,24 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     const b = parseBooking(m);
     const t = bookingThread(b);
     record(t, 'booking', { category: b.canceled ? 'meeting_canceled' : 'meeting_booked', summary: `${b.canceled ? 'Canceled' : 'Booked'}: ${b.name || b.email || 'someone'}${b.label ? `, ${b.label}` : ''}` });
+    applyBooking(b, t);
+  };
+  /** Bookings Mundi couldn't match yet are tried again (oldest first) as the pipeline fills in, without asking Badji again. */
+  const retryBookings = () => {
+    for (const r of db.prepare(`SELECT * FROM outreach_messages WHERE kind = 'booking' AND direction = 'in' AND thread_id IS NULL
+      AND created_at >= datetime('now', '-60 days') ORDER BY id`).all()) {
+      const b = parseBooking({ subject: r.subject, text: r.text || '' });
+      const t = bookingThread(b);
+      if (!t || !(leadOf(t)?.name || agencyOf(t)?.name)) continue;
+      db.prepare('UPDATE outreach_messages SET thread_id = ? WHERE id = ?').run(t.id, r.id);
+      applyBooking(b, t, true);
+    }
+  };
+  const applyBooking = (b, t, retry = false) => {
     const lead = leadOf(t); const ag = agencyOf(t);
     const who = lead?.name || ag?.name;
     if (!t || !who) {
+      if (retry) return;
       event('booking', `A call was ${b.canceled ? 'canceled' : 'booked'} by ${b.name || '?'} (${b.email || 'no email'}), but ${AGENT_NAME} couldn't tell which partner it is.`);
       tellBadji(`Which partner is this call with?`, `${b.name || 'Someone'} (${b.email || 'no email'}) ${b.canceled ? 'canceled' : 'booked'} a call${b.label ? ` for ${b.label}` : ''}, and I couldn't match them to a partner. Open them in Partnerships and set the stage by hand.`);
       return;
@@ -411,9 +443,10 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     if (b.canceled) {
       updThread(t.id, { status: 'replied' });
       if (t.lead_id) {
-        db.prepare("UPDATE partner_leads SET stage = 'replied', meeting_at = NULL, next_action = ?, next_action_on = ?, updated_at = datetime('now') WHERE id = ? AND stage = 'meeting'")
-          .run(`${b.name || 'They'} canceled the call${b.label ? ` (${b.label})` : ''}: offer a new time.`, day(), t.lead_id);
-        leadLog(t.lead_id, 'stage', `${b.name || 'They'} canceled the call${b.label ? ` for ${b.label}` : ''}, so moved back to replied.`);
+        const moved = db.prepare(`UPDATE partner_leads SET stage = 'replied', meeting_at = NULL, next_action = ?, next_action_on = ?, updated_at = datetime('now')
+          WHERE id = ? AND stage = 'meeting' AND (meeting_at IS NULL OR ? IS NULL OR meeting_at = ?)`)
+          .run(`${b.name || 'They'} canceled the call${b.label ? ` (${b.label})` : ''}: offer a new time.`, day(), t.lead_id, b.at, b.at).changes;
+        if (moved) leadLog(t.lead_id, 'stage', `${b.name || 'They'} canceled the call${b.label ? ` for ${b.label}` : ''}, so moved back to replied.`);
       }
       event('booking', `${who}: the call was canceled.`);
       return;
@@ -422,7 +455,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     db.prepare("UPDATE outreach_messages SET status = 'skipped', reason = 'They booked a call' WHERE thread_id = ? AND direction = 'out' AND status IN ('draft', 'queued') AND kind IN ('follow_up', 'first', 'revive')").run(t.id);
     if (t.lead_id) {
       setStage(t.lead_id, 'meeting');
-      db.prepare("UPDATE partner_leads SET meeting_at = COALESCE(?, meeting_at), next_action = ?, next_action_on = ?, contact_name = COALESCE(contact_name, ?), updated_at = datetime('now') WHERE id = ?")
+      db.prepare("UPDATE partner_leads SET meeting_at = COALESCE(?, meeting_at), next_action = ?, next_action_on = ?, contact_name = COALESCE(contact_name, ?), updated_at = datetime('now') WHERE id = ? AND stage = 'meeting'")
         .run(b.at, `Call with ${b.name || 'them'}${b.label ? ` on ${b.label}` : ''}. The call sheet is in the notes.`, b.at ? b.at.slice(0, 10) : day(), b.name || null, t.lead_id);
       leadLog(t.lead_id, 'meeting', `${b.name || 'They'}${b.email ? ` (${b.email})` : ''} booked a call${b.label ? ` for ${b.label}` : ''}.`);
     }
@@ -875,7 +908,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
         if (brain.ai) await once('scout_on', () => scout());
       } else if (localHour() >= 7) await once('settle_on', async () => { if (settleWaitingAccounts) settleWaitingAccounts(); });
       // Agencies from the pipeline that signed up by themselves, and signed ones that are now active.
-      if (syncPipeline) await once(`sync_${localHour()}`, async () => { syncPipeline(); });
+      await once(`sync_${localHour()}`, async () => { if (syncPipeline) syncPipeline(); retryBookings(); });
       if (mode() !== 'paused') {
         try { await research(); } catch (e) { event('error', `Bounce research: ${e.message}`); }
         await plan();
@@ -1037,5 +1070,5 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
   };
   api.post('/admin/outreach/run', admin, wrap((req) => runJob(req.body?.job)));
 
-  return { tick, runJob, health, scout, digest, plan, sendDue, pollInbox, status, research };
+  return { tick, runJob, health, scout, digest, plan, sendDue, pollInbox, status, research, retryBookings };
 }

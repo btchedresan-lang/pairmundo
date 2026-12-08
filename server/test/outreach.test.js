@@ -432,3 +432,33 @@ test('every agency on PairMundo is in the pipeline: unlinked ones get a record, 
   assert.equal(db.prepare('SELECT COUNT(*) n FROM partner_leads').get().n, before);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM ambassadors a WHERE a.kind = 'agency' AND a.demo = 0 AND a.active = 1 AND NOT EXISTS (SELECT 1 FROM partner_leads l WHERE l.ambassador_id = a.id)").get().n, 0);
 });
+
+test('bookings: an unmatched one is matched later once the partner is in the pipeline; canceling an older slot keeps the newer call', async () => {
+  const before = outbox.length;
+  const mk = (subject, extra = '') => ({ from: 'badji@pairmundo.com', fromName: 'Badji T.', subject,
+    text: `Booked by\nProtest24 Office\ninfo@protest24.test\n${extra}\nPowered by Google Calendar appointment scheduling.` });
+  receive(mk('Fwd: Appointment booked: 30 min with Badji (Protest24 Office) @ Fri Nov 27, 2026 12pm - 12:30pm (CET) (Badji T.)'));
+  receive(mk('Fwd: Appointment booked: 30 min with Badji (Protest24 Office) @ Tue Dec 1, 2026 12:30pm - 1pm (CET) (Badji T.)'));
+  receive(mk('Fwd: Appointment canceled: 30 min with Badji (Protest24 Office) @ Fri Nov 27, 2026 12pm - 12:30pm (CET) (badji@pairmundo.com)'));
+  await app.outreach.pollInbox();
+  const asks = outbox.slice(before).filter((m) => /Which partner is this call with/.test(m.subject));
+  assert.equal(asks.length, 3);
+  assert.ok(asks.every((m) => !/\(badji/.test(m.text || m.html || '')));
+  // Badji adds them to the pipeline (or they sign up): the next hourly sync matches all three, in order, without asking again.
+  db.prepare("INSERT INTO partner_leads (name, email, stage) VALUES ('Protest24', 'info@protest24.test', 'replied')").run();
+  app.outreach.retryBookings();
+  const l = lead('info@protest24.test');
+  assert.equal(l.stage, 'meeting');
+  assert.equal(l.meeting_at, '2026-12-01 12:30');
+  assert.equal(outbox.length - before, 3);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM outreach_messages WHERE kind = 'booking' AND thread_id IS NULL AND text LIKE '%protest24%'").get().n, 0);
+  // An agency that signed up already stays signed when it books a call.
+  const owner = user('desk@signedbooker.test', 'agency', 'Signed Booker');
+  db.prepare("INSERT INTO ambassadors (code, name, kind, user_id) VALUES ('SIGNEDBK', 'Signed Booker', 'agency', ?)").run(owner);
+  await call(admin, 'GET', '/pipeline');
+  receive({ from: 'badji@pairmundo.com', subject: 'Appointment booked: 30 min with Badji (Desk) @ Thu Dec 10, 2026 2pm - 2:30pm (CET)', text: 'Booked by\nDesk\ndesk@signedbooker.test\n' });
+  await app.outreach.pollInbox();
+  const sb = db.prepare("SELECT l.* FROM partner_leads l JOIN ambassadors a ON a.id = l.ambassador_id WHERE a.code = 'SIGNEDBK'").get();
+  assert.equal(sb.stage, 'signed');
+  assert.equal(outbox.length - before, 3);
+});
