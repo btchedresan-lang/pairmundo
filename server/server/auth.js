@@ -33,17 +33,28 @@ function readToken(req) {
 
 /** Express middleware: attaches req.user when a valid session exists. */
 export function sessionMiddleware(db) {
-  const find = db.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+  const find = db.prepare(`SELECT u.*, s.expires_at AS session_expires_at FROM sessions s JOIN users u ON u.id = s.user_id
                            WHERE s.token = ? AND s.expires_at > ?`);
   const touch = db.prepare("UPDATE users SET last_active_at = datetime('now') WHERE id = ?");
-  return (req, _res, next) => {
+  const extend = db.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?');
+  return (req, res, next) => {
     const token = readToken(req);
     if (token) {
       const user = find.get(token, new Date().toISOString());
       if (user && !user.suspended) {
-        req.user = user;
+        // Someone who keeps using the app stays signed in: each day they use it, the session runs 30 more days.
+        const { session_expires_at: expiresAt, ...rest } = user;
+        if (Date.parse(expiresAt) < Date.now() + (SESSION_DAYS - 1) * 86400000) {
+          extend.run(new Date(Date.now() + SESSION_DAYS * 86400000).toISOString(), token);
+          // The website signs in with a cookie, which needs the longer life too.
+          if (!req.headers.authorization?.startsWith('Bearer ')) {
+            const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+            res.append('Set-Cookie', `sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secure}`);
+          }
+        }
+        req.user = rest;
         req.sessionToken = token;
-        touch.run(user.id);
+        touch.run(rest.id);
       }
     }
     next();

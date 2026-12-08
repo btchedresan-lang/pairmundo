@@ -4,7 +4,7 @@ import { HEADING_BOLD, Text } from '../components/Text';
 import { Link } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Image } from 'expo-image';
-import { useAuth } from '../auth';
+import { useAuth, websiteOnly } from '../auth';
 import { getBase, isCustomServer, isLocalServer, setBase } from '../api';
 import { Alert, Button, Field, Screen, T } from '../components/ui';
 import { brand, C } from '../theme';
@@ -14,7 +14,7 @@ import { tr } from '../i18n';
 const DEMO = [['Host family', 'millers@aupair.test'], ['Au pair', 'maria@aupair.test']];
 
 export default function Login() {
-  const { signIn, signOut } = useAuth();
+  const { signIn } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [server, setServer] = useState(getBase());
@@ -26,11 +26,7 @@ export default function Login() {
     setErr(null); setBusy(true);
     try {
       await setBase(server);
-      const me = await signIn('/auth/login', { email: e.trim(), password: p });
-      if (me.user.role === 'admin') { await signOut(); setErr(tr('Admin tools are in the web app. Sign in there instead.')); }
-      if (me.user.role === 'agency') { await signOut(); setErr(tr('Agency accounts are on the website. Sign in at pairmundo.com.')); }
-      // Community Managers run their city's meetups from the app; other ambassador accounts are on the website.
-      if (me.user.role === 'ambassador' && !me.community) { await signOut(); setErr(tr('Ambassador accounts are on the website. Sign in at pairmundo.com.')); }
+      await signIn('/auth/login', { email: e.trim(), password: p }, websiteOnly);
     } catch (x) { setErr(x.message); } finally { setBusy(false); }
   };
 

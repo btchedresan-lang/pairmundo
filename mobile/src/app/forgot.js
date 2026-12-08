@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useLocalSearchParams } from 'expo-router';
-import { useAuth } from '../auth';
+import { useAuth, websiteOnly } from '../auth';
 import { api } from '../api';
 import { Alert, Button, Field, Screen, T } from '../components/ui';
 import { tr } from '../i18n';
@@ -23,7 +23,7 @@ export default function Forgot() {
   // Signing in swaps the screen stack, so a successful reset lands straight in the app.
   const reset = async () => {
     setErr(null); setBusy(true);
-    try { await signIn('/auth/reset', { email: email.trim(), code: code.trim(), password }); }
+    try { await signIn('/auth/reset', { email: email.trim(), code: code.trim(), password }, websiteOnly); }
     catch (e) { setErr(e.message); setBusy(false); }
   };
 
