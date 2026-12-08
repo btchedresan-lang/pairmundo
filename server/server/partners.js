@@ -388,6 +388,8 @@ export function mountPartners(api, { db, tx, json, wrap, requireAuth, requireRol
       try {
         const inv = await billing.chargeNow({ customer: a.stripe_customer, amount: c.amount_cents, currency: c.currency, description: c.description, metadata: { agency_charge_id: String(c.id) } });
         db.prepare("UPDATE agency_charges SET status = 'paid', invoice_item = ?, error = NULL WHERE id = ?").run(inv, c.id);
+        // The agency hears what it paid for, as it happens (Badji, 8 Dec 2026: no silent charges).
+        if (a.user_id) notify(a.user_id, 'agency', 'We charged {amount} to your card for a confirmed placement: {what}.', { amount: `${(c.amount_cents / 100).toFixed(2)} ${String(c.currency).toUpperCase()}`, what: c.description }, '#/agency');
       } catch (e) {
         db.prepare("UPDATE agency_charges SET status = 'failed', error = ? WHERE id = ?").run(String(e.message).slice(0, 300), c.id);
       }

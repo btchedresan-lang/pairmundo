@@ -314,6 +314,15 @@ CREATE TABLE IF NOT EXISTS search_nudges (
   sent_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (user_id, anchor)
 );
+-- Matching journey guidance already sent (journey.js): one row per person, step and thing it is about, so each
+-- reminder goes out once. anchor is request:<id>, match:<id>, placement:<id> or task:<id>.
+CREATE TABLE IF NOT EXISTS journey_reminders (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  anchor TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  sent_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, anchor, kind)
+);
 -- Reminders already sent about a pass running out, so each one goes out once per end date.
 CREATE TABLE IF NOT EXISTS pass_reminders (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -1231,6 +1240,8 @@ export function openDb(file = process.env.DB_FILE || 'data/aupair.db') {
       ALTER TABLE partner_commissions ADD COLUMN member_id INTEGER;
       CREATE UNIQUE INDEX IF NOT EXISTS partner_commissions_ref ON partner_commissions(user_id, ref) WHERE ref IS NOT NULL;`);
   }
+  // When a placement last changed status (confirmed, started, ended, cancelled), so journey reminders count days from it.
+  if (!db.prepare('PRAGMA table_info(placements)').all().some((c) => c.name === 'status_at')) db.exec('ALTER TABLE placements ADD COLUMN status_at TEXT');
   return db;
 }
 

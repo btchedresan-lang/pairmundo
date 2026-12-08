@@ -20,6 +20,7 @@ import { createStock } from './social-stock.js';
 import { createAds } from './social-ads.js';
 import { mountHiring } from './hiring.js';
 import { mountNearby } from './nearby.js';
+import { createJourney } from './journey.js';
 import { mountCommunity } from './community.js';
 import { mountGuide, placementJourney } from './guide.js';
 import { countryName, pickLang, t as translate } from './i18n.js';
@@ -1366,6 +1367,7 @@ export function createApp(db, { mailer = createMailer(), pusher = createPusher()
     if (theirs) {
       const c = acceptRequest(theirs);
       notify(t.id, 'match', "It's a match! {name} liked you back.", { name: shortName(me.name) }, `#/messages/${c.id}`);
+      journeyStep(() => journey.matched(me.id, t.id));
       return { matched: true, conversation_id: c.id, other: publicUser(t, me) };
     }
     const mine = db.prepare("SELECT id FROM match_requests WHERE from_user = ? AND to_user = ? AND status IN ('pending','accepted')").get(me.id, t.id);
@@ -2308,6 +2310,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     const r = db.prepare('INSERT INTO match_requests (from_user, to_user, message) VALUES (?, ?, ?)')
       .run(req.user.id, to.id, agencySafeText(req.user, to, str(req.body?.message, 2000)));
     notify(to.id, 'request', '{name} is interested in matching with you.', { name: shortName(req.user.name) }, '#/requests');
+    journeyStep(() => journey.requested({ from_user: req.user.id, to_user: to.id }));
     res.status(201);
     return { id: Number(r.lastInsertRowid) };
   }));
@@ -2342,6 +2345,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
       else db.prepare("UPDATE match_requests SET status = 'declined', responded_at = datetime('now') WHERE id = ?").run(r.id);
       db.prepare('INSERT OR REPLACE INTO swipes (user_id, target_id, direction) VALUES (?,?,?)').run(me, r.from_user, status === 'accepted' ? 'like' : 'pass');
       if (status === 'accepted') notify(r.from_user, 'match', "It's a match! {name} liked you back.", { name: shortName(req.user.name) }, '#/matches');
+      if (status === 'accepted') journeyStep(() => journey.matched(r.from_user, r.to_user));
     } else throw bad('Unknown action.');
     return { ok: true };
   }));
@@ -2475,6 +2479,12 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     return checkCompliance(getProgram(fam.country), { ...b, birth_date: apProfile?.birth_date, nationality: apProfile?.nationality }, req.user.lang);
   }));
 
+  // The matching journey (journey.js): emails and reminders at every step, for both sides, their agencies and the admins.
+  const journey = createJourney({ db, notify, mailer: (m) => mailer(m), translate, publicBase: () => publicBase(), getUser, shortName, getProgram, needsPass: (u) => needsPass(u) });
+  /** A journey step never fails the request it follows. */
+  const journeyStep = (fn) => { try { fn(); } catch (e) { console.error('Journey step failed:', e.message); } };
+  app.sendJourneyReminders = () => journey.sendReminders();
+
   api.post('/placements', requireRole('aupair', 'family'), wrap((req, res) => {
     const b = req.body || {};
     const other = getUser(b.other_user_id);
@@ -2501,6 +2511,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
       return pid;
     });
     notify(other.id, 'placement', '{name} proposed a placement. Review and confirm it.', { name: shortName(req.user.name) }, `#/placements/${id}`);
+    journeyStep(() => journey.proposed(db.prepare('SELECT * FROM placements WHERE id = ?').get(id), req.user));
     res.status(201);
     return { id, compliance };
   }));
@@ -2702,6 +2713,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     if (wasSigned) {
       db.prepare("UPDATE placement_tasks SET done = 0 WHERE placement_id = ? AND title = 'Sign au pair agreement / contract'").run(p.id);
       notify(other, 'placement', '{name} changed the au pair agreement. Read it again and sign it.', { name: shortName(req.user.name) }, `#/placements/${p.id}/agreement`);
+      journeyStep(() => journey.agreement(p, req.user, 'changed'));
     }
     return agreementView(p, req.user, reqLang(req));
   }));
@@ -2722,8 +2734,10 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     if (a.aupair_signed_at && a.family_signed_at) {
       db.prepare("UPDATE placement_tasks SET done = 1 WHERE placement_id = ? AND title = 'Sign au pair agreement / contract'").run(p.id);
       notify(other, 'placement', 'Your au pair agreement is signed by both of you. Next: work through your checklist.', {}, `#/placements/${p.id}`);
+      journeyStep(() => journey.agreement(p, req.user, 'done'));
     } else {
       notify(other, 'placement', '{name} signed the au pair agreement. Read it and sign it too.', { name: shortName(req.user.name) }, `#/placements/${p.id}/agreement`);
+      journeyStep(() => journey.agreement(p, req.user, 'signed'));
     }
     return agreementView(p, req.user, reqLang(req));
   }));
@@ -2783,11 +2797,12 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     const fresh = db.prepare('SELECT * FROM placements WHERE id = ?').get(p.id);
     if (fresh.aupair_confirmed && fresh.family_confirmed) {
       // An agency fee due on this placement is collected before contact details unlock (partners.placementFees).
-      db.prepare("UPDATE placements SET status = 'confirmed', fee_hold = ? WHERE id = ?").run(partners.holdsContacts(p) ? 1 : 0, p.id);
+      db.prepare("UPDATE placements SET status = 'confirmed', status_at = datetime('now'), fee_hold = ? WHERE id = ?").run(partners.holdsContacts(p) ? 1 : 0, p.id);
       attachGuarantee(p.family_id);
       // Both sides said yes: the agencies' fees for this placement are due.
       partners.placementFees(p).catch((e) => console.error('Agency placement fee failed:', e.message));
       for (const uid of [p.aupair_id, p.family_id]) notify(uid, 'placement', 'Your placement is confirmed. Next: read and sign the au pair agreement together.', {}, `#/placements/${p.id}/agreement`);
+      journeyStep(() => journey.confirmed(p));
     }
     return placementView(db.prepare('SELECT * FROM placements WHERE id = ?').get(p.id), req.user);
   }));
@@ -2797,8 +2812,9 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     const p = loadPlacement(req);
     const next = req.body?.status;
     if (!(TRANSITIONS[p.status] || []).includes(next)) throw bad(`Cannot move a ${p.status} placement to ${next}.`);
-    db.prepare('UPDATE placements SET status = ? WHERE id = ?').run(next, p.id);
+    db.prepare("UPDATE placements SET status = ?, status_at = datetime('now') WHERE id = ?").run(next, p.id);
     const other = req.user.id === p.aupair_id ? p.family_id : p.aupair_id;
+    journeyStep(() => journey.status(p, next, req.user));
     notify(other, 'placement', next === 'cancelled' ? 'Your placement was cancelled.' : `Your placement is now ${next}.`, {}, `#/placements/${p.id}`);
     if (next === 'cancelled') claimRematch(p, p.status);
     // Called off before the stay started: no agency fee for it.
