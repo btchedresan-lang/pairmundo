@@ -3,8 +3,8 @@
 import { useEffect, useState } from 'react';
 import { Modal, Pressable, View } from 'react-native';
 import * as AppleAuthentication from 'expo-apple-authentication';
-import { api, setToken } from '../api';
-import { useAuth } from '../auth';
+import { api } from '../api';
+import { useAuth, websiteOnly } from '../auth';
 import { tr } from '../i18n';
 import { appleAvailable, appleSignIn, Cancelled, googleAvailable, googleSignIn } from '../social';
 import { useTheme } from '../theme';
@@ -14,7 +14,7 @@ import { Alert, Button, ChoiceChips, Field, T, useInsets } from './ui';
 const MEMBER_ROLES = ['aupair', 'family'];
 
 export function SocialButtons({ role: presetRole }) {
-  const { refresh, signOut } = useAuth();
+  const { adopt } = useAuth();
   const t = useTheme();
   const insets = useInsets();
   const [apple, setApple] = useState(false);
@@ -33,10 +33,8 @@ export function SocialButtons({ role: presetRole }) {
   const send = async (body) => {
     const r = await api('/auth/social', { method: 'POST', body });
     if (r.needs_profile) return false;
-    await setToken(r.token);
-    const me = await refresh();
-    // Agencies and admins use the website, as on the email sign-in.
-    if (!MEMBER_ROLES.includes(me.user.role)) { await signOut(); throw new Error(tr('Agency accounts are on the website. Sign in at pairmundo.com.')); }
+    // Agencies and admins use the website, as on the email sign-in; checked before the app opens, so the message stays on screen.
+    await adopt(r.token, (me) => (MEMBER_ROLES.includes(me.user.role) ? null : websiteOnly(me) || tr('Agency accounts are on the website. Sign in at pairmundo.com.')));
     return true;
   };
   const go = (provider) => async () => {

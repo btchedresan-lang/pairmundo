@@ -1,12 +1,12 @@
-import { useEffect } from 'react';
-import { Linking, Platform } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Linking, Platform, View } from 'react-native';
 import { Stack, router } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuthProvider, useAuth } from '../auth';
-import { Loading } from '../components/ui';
+import { Button, Empty, Loading } from '../components/ui';
 import { C, useTheme } from '../theme';
 import { screenForLink } from '../push';
 import { FONTS, HEADING } from '../components/Text';
@@ -27,11 +27,29 @@ function NotificationOpener() {
   return null;
 }
 
+/** Opening the app with no connection: the saved sign-in is kept, and "Try again" picks up where it left off. */
+function Offline() {
+  const { resume, signOut } = useAuth();
+  const t = useTheme();
+  const [busy, setBusy] = useState(false);
+  const retry = async () => { setBusy(true); try { await resume(); } finally { setBusy(false); } };
+  return (
+    <View style={{ flex: 1, justifyContent: 'center', backgroundColor: t.bg }}>
+      <Empty icon="cloud-offline-outline" title={tr("Can't connect")} text={tr("You're still signed in. Check your internet connection and try again.")}>
+        <Button title={tr('Try again')} onPress={retry} loading={busy} />
+        <Button title={tr('Sign out')} kind="ghost" small onPress={signOut} />
+      </Empty>
+    </View>
+  );
+}
+
 function RootStack() {
-  const { me, ready } = useAuth();
+  const { me, ready, offline } = useAuth();
   const { lang } = useLanguage();
   const t = useTheme();
   if (!ready) return <Loading />;
+  // Still signed in on this phone, but the server couldn't be reached: say so, rather than showing the sign-in screen.
+  if (offline && !me) return <Offline />;
   const signedIn = !!me;
   return (
     <>

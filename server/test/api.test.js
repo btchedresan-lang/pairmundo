@@ -492,6 +492,24 @@ test('sign-in ignores capital letters and spaces in the email', async () => {
   assert.equal(again.status, 409);
 });
 
+test('sessions: using the app keeps you signed in, an unused session still runs out', async () => {
+  const { token } = await register('stays@test.io', 'aupair', 'PE');
+  const expiry = () => Date.parse(testDb.prepare('SELECT expires_at FROM sessions WHERE token = ?').get(token).expires_at);
+  const day = 86400000;
+  // 28 days in: two days left. Opening the app gives it 30 days again.
+  testDb.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?').run(new Date(Date.now() + 2 * day).toISOString(), token);
+  assert.equal((await call(token, 'GET', '/me')).status, 200);
+  assert.ok(expiry() > Date.now() + 29 * day, 'session extended');
+  // The website's cookie gets the longer life too.
+  testDb.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?').run(new Date(Date.now() + 2 * day).toISOString(), token);
+  const web = await fetch(`${base}/me`, { headers: { Cookie: `sid=${token}` } });
+  assert.equal(web.status, 200);
+  assert.match(web.headers.get('set-cookie') || '', new RegExp(`sid=${token};.*Max-Age=${30 * 86400}`));
+  // A session that already ran out stays signed out.
+  testDb.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?').run(new Date(Date.now() - 1000).toISOString(), token);
+  assert.equal((await call(token, 'GET', '/me')).status, 401);
+});
+
 test('emails and notifications use the language of each person’s app', async () => {
   const lang = (l) => ({ 'Content-Type': 'application/json', 'Accept-Language': l });
   const res = await fetch(`${base}/auth/register`, { method: 'POST', headers: lang('es-MX,es;q=0.9,en;q=0.8'),
