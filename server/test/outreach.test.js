@@ -462,3 +462,17 @@ test('bookings: an unmatched one is matched later once the partner is in the pip
   assert.equal(sb.stage, 'signed');
   assert.equal(outbox.length - before, 3);
 });
+
+test('the Meeting count shows only calls still to come; a passed or missed call drops out until it is booked again', async () => {
+  const ins = (name, at) => db.prepare("INSERT INTO partner_leads (name, stage, meeting_at) VALUES (?, 'meeting', ?)").run(name, at);
+  const was = (await call(admin, 'GET', '/pipeline')).body.counts.meeting;
+  ins('Future Call Agency', '2099-01-01 10:00');
+  ins('Past Call Agency', '2020-01-01 10:00');
+  ins('No Date Agency', null);
+  const p = (await call(admin, 'GET', '/pipeline')).body;
+  assert.equal(p.counts.meeting, was + 1);
+  const list = (await call(admin, 'GET', '/pipeline?stage=meeting')).body.leads.map((l) => l.name);
+  assert.ok(list.includes('Future Call Agency'));
+  assert.ok(!list.includes('Past Call Agency') && !list.includes('No Date Agency'));
+  assert.ok(p.leads.some((l) => l.name === 'Past Call Agency'));
+});

@@ -23,6 +23,10 @@ export const ACTIVATION = { sending_aupairs: 10, window_days: 183 };
 const WAIT = { contacted: 7, agreement: 5, signed: 30, declined: 30, active: 30 };
 
 const day = (d = new Date()) => d.toISOString().slice(0, 10);
+/** Now as "YYYY-MM-DD HH:MM" in Stockholm time, the clock meeting times are written in. */
+const nowLocal = (d = new Date()) => d.toLocaleString('sv-SE', { timeZone: 'Europe/Stockholm', hour12: false }).slice(0, 16);
+/** A call that is still to come. A call that has passed (held or missed) is not in the meeting count until it is booked again. */
+const upcoming = (l) => l.stage === 'meeting' && !!l.meeting_at && l.meeting_at.slice(0, 16) >= nowLocal();
 const addDays = (n, from = new Date()) => day(new Date(from.getTime() + n * 86400000));
 const daysSince = (t) => (t ? (Date.now() - Date.parse(t.length === 10 ? t : `${t.replace(' ', 'T')}Z`)) / 86400000 : Infinity);
 const isMonth = (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v || '');
@@ -330,7 +334,7 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
     return { text: l.next_action || s[0], suggested: s[0], due: !!due };
   };
 
-  const leadView = (l) => ({ ...l, onboarding_done: !!l.onboarding_done, next: suggest(l),
+  const leadView = (l) => ({ ...l, onboarding_done: !!l.onboarding_done, next: suggest(l), upcoming: upcoming(l),
     owner_name: l.owner_id ? db.prepare('SELECT name FROM users WHERE id = ?').get(l.owner_id)?.name ?? null : null });
 
   /** Stage changes stamp when they happened, and only the admin, who signs agreements, can mark a partner signed. */
@@ -383,9 +387,12 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
     const leads = db.prepare(`SELECT * FROM partner_leads WHERE 1 = 1${stage ? ' AND stage = ?' : ''}${mine ? ' AND owner_id = ?' : ''}
         ${q ? " AND (lower(name) LIKE ? OR lower(coalesce(email, '')) LIKE ? OR lower(coalesce(country, '')) = ?)" : ''}
         ORDER BY updated_at DESC, id DESC LIMIT 2000`)
-      .all(...[stage, mine].filter((x) => x != null), ...(q ? [`%${q}%`, `%${q}%`, q] : [])).map(leadView);
+      .all(...[stage, mine].filter((x) => x != null), ...(q ? [`%${q}%`, `%${q}%`, q] : [])).map(leadView)
+      // The Meeting tile opens the calls still to come; the ones that passed stay under every stage and in Due today.
+      .filter((l) => stage !== 'meeting' || l.upcoming);
     const counts = Object.fromEntries(LEAD_STAGES.map((s) => [s, 0]));
-    for (const r of db.prepare('SELECT stage, COUNT(*) n FROM partner_leads GROUP BY stage').all()) counts[r.stage] = r.n;
+    for (const r of db.prepare("SELECT stage, COUNT(*) n FROM partner_leads WHERE stage <> 'meeting' GROUP BY stage").all()) counts[r.stage] = r.n;
+    counts.meeting = db.prepare("SELECT * FROM partner_leads WHERE stage = 'meeting'").all().filter(upcoming).length;
     const due = db.prepare('SELECT * FROM partner_leads').all().map(leadView).filter((l) => l.next.due && (!mine || l.owner_id === mine))
       .sort((a, b) => LEAD_STAGES.indexOf(b.stage) - LEAD_STAGES.indexOf(a.stage)).slice(0, 200);
     return { stages: LEAD_STAGES, kinds: LEAD_KINDS, counts, leads, due, activation: ACTIVATION,

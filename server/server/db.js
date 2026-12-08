@@ -1242,6 +1242,12 @@ export function openDb(file = process.env.DB_FILE || 'data/aupair.db') {
   }
   // When a placement last changed status (confirmed, started, ended, cancelled), so journey reminders count days from it.
   if (!db.prepare('PRAGMA table_info(placements)').all().some((c) => c.name === 'status_at')) db.exec('ALTER TABLE placements ADD COLUMN status_at TEXT');
+  // One-off (8 Dec 2026): Au Pair Belgium's call on 5 Nov didn't happen. Runs once: afterwards the meeting date is cleared.
+  for (const l of db.prepare("SELECT id, notes FROM partner_leads WHERE lower(name) LIKE '%au pair belgium%' AND meeting_at IS NOT NULL AND meeting_at < '2026-12-08'").all()) {
+    db.prepare(`UPDATE partner_leads SET meeting_at = NULL, next_action = 'Rebook missed call', next_action_on = '2026-12-15', notes = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(`${l.notes ? `${l.notes}\n\n` : ''}Call on 5 Nov didn't happen; nudge drafted 8 Dec.`, l.id);
+    db.prepare("INSERT INTO partner_activity (lead_id, user_id, kind, body) VALUES (?, NULL, 'note', ?)").run(l.id, "Call on 5 Nov didn't happen; nudge drafted 8 Dec. Next step: rebook the missed call by 15 Dec.");
+  }
   return db;
 }
 
