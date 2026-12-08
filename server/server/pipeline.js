@@ -235,33 +235,55 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
       .run(l.owner_id, l.id, kind, half ? Math.round(full / 2) : full, `${kind === 'signed' ? 'Signed' : 'Activated'}: ${l.name}${half ? ' (half: lead from the admin)' : ''}`);
   };
 
-  /** A lead whose agency signed up on PairMundo by itself (same email, work domain, website or name) is linked to that
-   *  agency and marked signed: creating the agency account is how agencies sign up. Safe to run any time. */
+  /** Every partner agency on PairMundo has a pipeline record, so the Signed and Active counts are complete:
+   *  - a lead whose agency is on PairMundo (same email, work domain, website or name) is linked to it, and moved to
+   *    signed if it was still earlier in the pipeline: creating the agency account is how agencies sign up;
+   *  - an agency with no lead at all (onboarded before the pipeline, or under another email) gets one, at signed,
+   *    and the activation check below moves it to active when its numbers say so. No commission: nobody worked it.
+   *  Safe to run any time. */
   const syncSignups = () => {
     const agencies = db.prepare(`SELECT a.*, u.email owner_email FROM ambassadors a LEFT JOIN users u ON u.id = a.user_id
-      WHERE a.kind = 'agency' AND a.demo = 0 AND a.user_id IS NOT NULL`).all();
+      WHERE a.kind = 'agency' AND a.demo = 0 AND a.active = 1 ORDER BY a.id`).all();
     if (!agencies.length) return [];
     const taken = new Set(db.prepare('SELECT ambassador_id FROM partner_leads WHERE ambassador_id IS NOT NULL').all().map((r) => r.ambassador_id));
+    const mails = (x) => [x.owner_email, x.contact, x.invite_email].map((e) => String(e || '').toLowerCase().trim()).filter((e) => e.includes('@'));
     const done = [];
-    for (const l of db.prepare("SELECT * FROM partner_leads WHERE ambassador_id IS NULL AND stage IN ('target', 'contacted', 'replied', 'meeting', 'agreement', 'declined')").all()) {
+    // Leads already signed or active come first, so an agency is linked to the record Badji already moved by hand.
+    for (const l of db.prepare(`SELECT * FROM partner_leads WHERE ambassador_id IS NULL
+      ORDER BY CASE WHEN stage IN ('signed', 'active') THEN 0 ELSE 1 END, id`).all()) {
       const email = String(l.email || '').toLowerCase().trim();
       const dom = email.split('@')[1] || '';
       const work = dom && !FREE_MAIL.has(dom);
       const host = siteHost(l.website || '');
       const key = nameKey(l.name || '');
       const free = agencies.filter((a) => !taken.has(a.id));
-      const a = (email && free.find((x) => [x.owner_email, x.contact, x.invite_email].some((e) => String(e || '').toLowerCase().trim() === email)))
-        || (work && free.find((x) => [x.owner_email, x.contact, x.invite_email].some((e) => String(e || '').toLowerCase().trim().endsWith(`@${dom}`))))
+      const a = (email && free.find((x) => mails(x).includes(email)))
+        || (work && free.find((x) => mails(x).some((e) => e.endsWith(`@${dom}`))))
         || (host && free.find((x) => siteHost(x.website || '') === host))
         || (key.length >= 4 && free.find((x) => nameKey(x.name) === key));
       if (!a) continue;
       taken.add(a.id);
+      if (['signed', 'active'].includes(l.stage)) {
+        db.prepare("UPDATE partner_leads SET ambassador_id = ?, signed_at = COALESCE(signed_at, ?), updated_at = datetime('now') WHERE id = ?").run(a.id, a.created_at, l.id);
+        log(l.id, null, 'stage', `Linked to its PairMundo agency account (code ${a.code}).`);
+        continue;
+      }
       db.prepare(`UPDATE partner_leads SET ambassador_id = ?, stage = 'signed', signed_at = COALESCE(signed_at, datetime('now')), next_action = NULL, next_action_on = NULL,
         updated_at = datetime('now') WHERE id = ?`).run(a.id, l.id);
       log(l.id, null, 'stage', `Signed up on PairMundo as an agency (code ${a.code}), so moved from ${l.stage} to signed.`);
       earn(getLead(l.id), 'signed');
       if (l.owner_id) notify(l.owner_id, 'pipeline', '{name} signed up on PairMundo.', { name: l.name }, `#/pipeline/lead/${l.id}`);
       done.push(l.name);
+    }
+    for (const a of agencies.filter((x) => !taken.has(x.id))) {
+      const email = mails(a)[0] || null;
+      const r = db.prepare(`INSERT INTO partner_leads (name, country, kind, website, email, source, stage, ambassador_id, signed_at, notes)
+        VALUES (?, ?, ?, ?, ?, 'app', 'signed', ?, ?, ?)`)
+        .run(a.name, a.country || null, a.network_side === 'sending' ? 'sending' : 'host', a.website || null,
+          email && !db.prepare('SELECT 1 FROM partner_leads WHERE email = ?').get(email) ? email : null, a.id, a.created_at,
+          'Added automatically: this agency is on PairMundo but had no pipeline record.');
+      log(r.lastInsertRowid, null, 'stage', `Added to the pipeline from its PairMundo agency account (code ${a.code}).`);
+      done.push(a.name);
     }
     return done;
   };
