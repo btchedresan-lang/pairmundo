@@ -12,7 +12,7 @@ export const WORKS_AS = ['sending', 'host', 'both'];
 export const PARTNER_OF = "(user_id = ? OR id IN (SELECT ambassador_id FROM partner_logins WHERE user_id = ? AND status = 'active'))";
 
 // Webmail domains say nothing about which agency someone works for.
-const FREE_MAIL = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.es', 'yahoo.fr', 'yahoo.co.uk', 'hotmail.com', 'hotmail.es', 'hotmail.fr',
+export const FREE_MAIL = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.es', 'yahoo.fr', 'yahoo.co.uk', 'hotmail.com', 'hotmail.es', 'hotmail.fr',
   'outlook.com', 'outlook.es', 'live.com', 'msn.com', 'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.de', 'gmx.net', 'web.de',
   'mail.ru', 'yandex.ru', 'qq.com', '163.com', 'naver.com', 'zoho.com', 'yahoo.co.id', 'ymail.com', 'rocketmail.com', 'libero.it', 'orange.fr', 'free.fr']);
 // Words most agency names share, left out when comparing names and making codes.

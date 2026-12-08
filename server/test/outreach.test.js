@@ -357,3 +357,47 @@ test('bounces: a temporary one is sent again the next day; a permanent one close
   assert.equal(last.found, null);
   assert.match(db.prepare('SELECT next_action FROM partner_leads WHERE id = ?').get(lid).next_action, /Couldn't reach by email after 4 addresses\. Try: contact form https:\/\/bounce\.test\/contact; linkedin/);
 });
+
+test('pipeline tracking: any reply is "replied"; a booked call moves them to meeting with its time; a cancel moves them back; a sign-up marks them signed', async () => {
+  await call(admin, 'POST', '/admin/outreach/settings', { mode: 'auto' });
+  db.prepare("UPDATE outreach_messages SET status = 'skipped' WHERE status IN ('queued', 'draft')").run();
+  const lid = Number(db.prepare("INSERT INTO partner_leads (name, kind, email, stage, country, website) VALUES ('Omni Test Au Pair', 'sending', 'info@omnitest.test', 'target', 'NA', 'omnitest.test')").run().lastInsertRowid);
+  await app.outreach.plan(); await sendAll();
+  assert.equal(lead('info@omnitest.test').stage, 'contacted');
+  // An objection is still a reply.
+  nextDecision = decision({ category: 'objection', action: 'reply', reply_text: 'Hi Prys,\n\nFair point.\n\nBadji', summary: 'Worried about permits' });
+  receive({ from: 'info@omnitest.test', fromName: 'Prys Tizora', subject: 'Re: hello', text: 'Hi, Prys Tizora here. What about permits?' });
+  await app.outreach.pollInbox();
+  assert.equal(lead('info@omnitest.test').stage, 'replied');
+
+  // Booked from a personal Gmail address: matched by the name in their email.
+  const booked = { from: 'badji@pairmundo.com', fromName: 'Badji T.', subject: 'Fwd: Appointment booked: 30 min with Badji (Prys Tizora) @ Wed Dec 9, 2026 9:30am - 10am (CET) (Badji T.)',
+    text: '30 min with Badji (Prys Tizora)\nWednesday Dec 9, 2026 9:30am – 10am\n\nBooked by\nPrys Tizora\nprys.personal@gmail.com\n\nPowered by Google Calendar appointment scheduling.' };
+  receive(booked);
+  await app.outreach.pollInbox();
+  let l = lead('info@omnitest.test');
+  assert.equal(l.stage, 'meeting');
+  assert.equal(l.meeting_at, '2026-12-09 09:30');
+  assert.match(l.next_action, /Call with Prys Tizora on Wed Dec 9, 2026 9:30am - 10am \(CET\)/);
+  assert.equal(threadOf('info@omnitest.test').status, 'meeting');
+  assert.ok(db.prepare("SELECT 1 FROM partner_activity WHERE lead_id = ? AND body LIKE '%booked a call%'").get(lid));
+
+  receive({ ...booked, subject: 'Appointment canceled: 30 min with Badji (Prys Tizora) @ Wed Dec 9, 2026 9:30am - 10am (CET)' });
+  await app.outreach.pollInbox();
+  l = lead('info@omnitest.test');
+  assert.equal(l.stage, 'replied');
+  assert.match(l.next_action, /canceled the call/);
+
+  // An unknown booker goes to Badji instead of being guessed.
+  receive({ ...booked, subject: 'Appointment booked: 30 min with Badji (Nobody Known) @ Thu Dec 10, 2026 2pm - 2:30pm (CET)', text: 'Booked by\nNobody Known\nnobody@gmail.com\n\nPowered by Google Calendar appointment scheduling.' });
+  await app.outreach.pollInbox();
+  assert.ok(outbox.some((m) => /Which partner is this call with/.test(m.subject)));
+
+  // They sign up as an agency with their work domain: linked and signed, then active once the app says so.
+  const owner = user('prys@omnitest.test', 'agency', 'Omni Test Au Pair');
+  db.prepare("INSERT INTO ambassadors (code, name, country, kind, user_id, website) VALUES ('OMNITEST', 'Omni Test Au Pair', 'NA', 'agency', ?, 'https://www.omnitest.test')").run(owner);
+  await call(admin, 'GET', '/pipeline');
+  l = lead('info@omnitest.test');
+  assert.equal(l.stage, 'signed');
+  assert.ok(l.ambassador_id);
+});

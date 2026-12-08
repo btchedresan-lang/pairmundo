@@ -4,6 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
 import { withMedia } from './mailer.js';
+import { nameKey, siteHost, FREE_MAIL } from './partners.js';
 import { MATERIAL_KINDS, MATERIAL_LANGS, materialSvg, materialCaptions } from './materials.js';
 
 export const LEAD_STAGES = ['target', 'contacted', 'replied', 'meeting', 'agreement', 'signed', 'active', 'declined'];
@@ -234,8 +235,40 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
       .run(l.owner_id, l.id, kind, half ? Math.round(full / 2) : full, `${kind === 'signed' ? 'Signed' : 'Activated'}: ${l.name}${half ? ' (half: lead from the admin)' : ''}`);
   };
 
+  /** A lead whose agency signed up on PairMundo by itself (same email, work domain, website or name) is linked to that
+   *  agency and marked signed: creating the agency account is how agencies sign up. Safe to run any time. */
+  const syncSignups = () => {
+    const agencies = db.prepare(`SELECT a.*, u.email owner_email FROM ambassadors a LEFT JOIN users u ON u.id = a.user_id
+      WHERE a.kind = 'agency' AND a.demo = 0 AND a.user_id IS NOT NULL`).all();
+    if (!agencies.length) return [];
+    const taken = new Set(db.prepare('SELECT ambassador_id FROM partner_leads WHERE ambassador_id IS NOT NULL').all().map((r) => r.ambassador_id));
+    const done = [];
+    for (const l of db.prepare("SELECT * FROM partner_leads WHERE ambassador_id IS NULL AND stage IN ('target', 'contacted', 'replied', 'meeting', 'agreement', 'declined')").all()) {
+      const email = String(l.email || '').toLowerCase().trim();
+      const dom = email.split('@')[1] || '';
+      const work = dom && !FREE_MAIL.has(dom);
+      const host = siteHost(l.website || '');
+      const key = nameKey(l.name || '');
+      const free = agencies.filter((a) => !taken.has(a.id));
+      const a = (email && free.find((x) => [x.owner_email, x.contact, x.invite_email].some((e) => String(e || '').toLowerCase().trim() === email)))
+        || (work && free.find((x) => [x.owner_email, x.contact, x.invite_email].some((e) => String(e || '').toLowerCase().trim().endsWith(`@${dom}`))))
+        || (host && free.find((x) => siteHost(x.website || '') === host))
+        || (key.length >= 4 && free.find((x) => nameKey(x.name) === key));
+      if (!a) continue;
+      taken.add(a.id);
+      db.prepare(`UPDATE partner_leads SET ambassador_id = ?, stage = 'signed', signed_at = COALESCE(signed_at, datetime('now')), next_action = NULL, next_action_on = NULL,
+        updated_at = datetime('now') WHERE id = ?`).run(a.id, l.id);
+      log(l.id, null, 'stage', `Signed up on PairMundo as an agency (code ${a.code}), so moved from ${l.stage} to signed.`);
+      earn(getLead(l.id), 'signed');
+      if (l.owner_id) notify(l.owner_id, 'pipeline', '{name} signed up on PairMundo.', { name: l.name }, `#/pipeline/lead/${l.id}`);
+      done.push(l.name);
+    }
+    return done;
+  };
+
   /** Moves signed partners to active when the app shows they are, and records the commission. Safe to run any time. */
   const syncActivations = () => {
+    syncSignups();
     for (const l of db.prepare("SELECT * FROM partner_leads WHERE stage = 'signed' AND (ambassador_id IS NOT NULL OR offer_id IS NOT NULL)").all()) {
       const p = progressOf(l);
       if (!p.active) continue;
@@ -758,5 +791,5 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
     return teamRow(t.user_id);
   }));
 
-  return { syncActivations, suggest, addTeamMember, creditPass, creditStart, creditOnboard };
+  return { syncActivations, syncSignups, suggest, addTeamMember, creditPass, creditStart, creditOnboard };
 }

@@ -3400,6 +3400,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
   growthPay = pipelineApi;
   // The outreach agent: prospecting, replies and partner care up to a booked call (outreach.js).
   const outreach = mountOutreach(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, notify, mailbox: outreachMailbox, brain: outreachBrain,
+    syncPipeline: () => pipelineApi.syncActivations(),
     ...(now ? { now } : {}), ...(outreachResolveMx ? { resolveMx: outreachResolveMx } : {}), settleWaitingAccounts: () => partners.settleAllSuggested(), agencyStats: (a) => agencyStats(a), pendingLogins: () => partners.pendingLogins() });
   app.runOutreach = outreach.tick;
   app.outreach = outreach;
