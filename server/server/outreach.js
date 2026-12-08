@@ -134,7 +134,7 @@ CREATE TABLE IF NOT EXISTS outreach_events (id INTEGER PRIMARY KEY, kind TEXT NO
  *   now       () => Date, for tests
  */
 export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, notify, mailbox, brain, now = () => new Date(),
-  settleWaitingAccounts = null, agencyStats, pendingLogins = () => [], resolveMx = defaultResolveMx }) {
+  settleWaitingAccounts = null, agencyStats, pendingLogins = () => [], resolveMx = defaultResolveMx, syncPipeline = null }) {
   ensureOutreachSchema(db);
   const bad = (m) => new HttpError(400, m);
   const notFound = () => new HttpError(404, 'Not found.');
@@ -349,6 +349,85 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     }
     return null;
   };
+  // ---------- meetings booked with Badji's booking link ----------
+  // Google Calendar emails Badji when someone books, cancels or moves a time; a Gmail filter forwards those to Mundi.
+  const isBooking = (m) => /^(?:(?:fwd?|wg|tr|rv|i):\s*)*(?:appointment (?:booked|canceled|cancelled)|updated appointment|appointment rescheduled|invitation:|updated invitation:|canceled event:|cancelled event:)/i.test(m.subject || '')
+    && /booked by|appointment|calendar/i.test(m.text || '');
+  const parseBooking = (m) => {
+    const subject = String(m.subject || '').replace(/^(?:(?:fwd?|wg|tr|rv|i):\s*)+/i, '');
+    const canceled = /cancel/i.test(subject);
+    const by = String(m.text || '').match(/Booked by\s*\n+\s*([^\n]+?)\s*\n+\s*([^\s<>]+@[^\s<>]+)/i);
+    const guests = [...new Set((m.text.match(/[^\s<>"'():;,]+@[^\s<>"'():;,]+\.[a-z]{2,}/gi) || []).map((e) => e.toLowerCase()))]
+      .filter((e) => e !== mailbox?.address?.toLowerCase() && e !== notifyTo().toLowerCase() && !/google\.com$|pairmundo\.com$/.test(e));
+    const name = by?.[1]?.trim() || subject.match(/\(([^()@]+)\)\s*@/)?.[1]?.trim() || '';
+    const email = by?.[2]?.toLowerCase().replace(/[.,;]$/, '') || guests[0] || '';
+    // "@ Wed Dec 9, 2026 9:30am - 10am (CET)"
+    const when = subject.match(/@\s*(?:\w{3},?\s+)?(\w{3,9}\s+\d{1,2},?\s+\d{4})\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
+    let at = null; let label = '';
+    if (when) {
+      const d = new Date(`${when[1].replace(',', '')} 12:00 UTC`);
+      if (!Number.isNaN(d.getTime())) {
+        let h = Number(when[2]) % 12; if (/pm/i.test(when[4])) h += 12;
+        at = `${d.toISOString().slice(0, 10)} ${String(h).padStart(2, '0')}:${when[3] || '00'}`;
+        label = subject.split('@')[1]?.replace(/\(Badji[^)]*\)\s*$/, '').trim() || at;
+      }
+    }
+    return { canceled, name, email, guests, at, label };
+  };
+  /** The prospect a booking is for: by the booker's email, a colleague's work domain, or the booker's name in what we know about them. */
+  const bookingThread = (b) => {
+    for (const e of [b.email, ...b.guests].filter(Boolean)) {
+      const t = db.prepare("SELECT * FROM outreach_threads WHERE lower(email) = ? ORDER BY id DESC").get(e);
+      if (t) return t;
+      const lead = db.prepare('SELECT * FROM partner_leads WHERE lower(email) = ?').get(e);
+      if (lead) return db.prepare('SELECT * FROM outreach_threads WHERE lead_id = ? ORDER BY id DESC').get(lead.id) || newThread({ leadId: lead.id, email: e, purpose: 'prospect' });
+      const dom = domainOf(e);
+      if (dom && !FREEMAIL.has(dom)) {
+        const same = db.prepare("SELECT * FROM outreach_threads WHERE lower(email) LIKE ? ORDER BY id DESC").get(`%@${dom}`);
+        if (same) return same;
+      }
+    }
+    if (b.name && b.name.length >= 4) {
+      const like = `%${b.name}%`;
+      const hits = db.prepare(`SELECT DISTINCT t.* FROM outreach_threads t LEFT JOIN partner_leads l ON l.id = t.lead_id
+        WHERE t.status NOT IN ('stopped', 'bounced') AND (l.contact_name LIKE ? OR l.notes LIKE ? OR t.callsheet LIKE ?
+          OR EXISTS (SELECT 1 FROM outreach_messages m WHERE m.thread_id = t.id AND m.direction = 'in' AND m.text LIKE ?)) ORDER BY t.id DESC`).all(like, like, like, like);
+      const leads = new Set(hits.map((h) => h.lead_id || `a${h.ambassador_id}`));
+      if (leads.size === 1) return hits[0];
+    }
+    return null;
+  };
+  const handleBooking = async (m, record) => {
+    const b = parseBooking(m);
+    const t = bookingThread(b);
+    record(t, 'booking', { category: b.canceled ? 'meeting_canceled' : 'meeting_booked', summary: `${b.canceled ? 'Canceled' : 'Booked'}: ${b.name || b.email || 'someone'}${b.label ? `, ${b.label}` : ''}` });
+    const lead = leadOf(t); const ag = agencyOf(t);
+    const who = lead?.name || ag?.name;
+    if (!t || !who) {
+      event('booking', `A call was ${b.canceled ? 'canceled' : 'booked'} by ${b.name || '?'} (${b.email || 'no email'}), but ${AGENT_NAME} couldn't tell which partner it is.`);
+      tellBadji(`Which partner is this call with?`, `${b.name || 'Someone'} (${b.email || 'no email'}) ${b.canceled ? 'canceled' : 'booked'} a call${b.label ? ` for ${b.label}` : ''}, and I couldn't match them to a partner. Open them in Partnerships and set the stage by hand.`);
+      return;
+    }
+    if (b.canceled) {
+      updThread(t.id, { status: 'replied' });
+      if (t.lead_id) {
+        db.prepare("UPDATE partner_leads SET stage = 'replied', meeting_at = NULL, next_action = ?, next_action_on = ?, updated_at = datetime('now') WHERE id = ? AND stage = 'meeting'")
+          .run(`${b.name || 'They'} canceled the call${b.label ? ` (${b.label})` : ''}: offer a new time.`, day(), t.lead_id);
+        leadLog(t.lead_id, 'stage', `${b.name || 'They'} canceled the call${b.label ? ` for ${b.label}` : ''}, so moved back to replied.`);
+      }
+      event('booking', `${who}: the call was canceled.`);
+      return;
+    }
+    updThread(t.id, { status: 'meeting' });
+    db.prepare("UPDATE outreach_messages SET status = 'skipped', reason = 'They booked a call' WHERE thread_id = ? AND direction = 'out' AND status IN ('draft', 'queued') AND kind IN ('follow_up', 'first', 'revive')").run(t.id);
+    if (t.lead_id) {
+      setStage(t.lead_id, 'meeting');
+      db.prepare("UPDATE partner_leads SET meeting_at = COALESCE(?, meeting_at), next_action = ?, next_action_on = ?, contact_name = COALESCE(contact_name, ?), updated_at = datetime('now') WHERE id = ?")
+        .run(b.at, `Call with ${b.name || 'them'}${b.label ? ` on ${b.label}` : ''}. The call sheet is in the notes.`, b.at ? b.at.slice(0, 10) : day(), b.name || null, t.lead_id);
+      leadLog(t.lead_id, 'meeting', `${b.name || 'They'}${b.email ? ` (${b.email})` : ''} booked a call${b.label ? ` for ${b.label}` : ''}.`);
+    }
+    event('booking', `${who} booked a call${b.label ? ` for ${b.label}` : ''}.`);
+  };
   const isBounce = (m) => /mailer-daemon|postmaster|mail delivery/i.test(`${m.from} ${m.fromName}`) || /undeliverable|delivery status notification|returned mail|failure notice|delivery has failed|nicht zustellbar|non remis/i.test(m.subject);
   const statsLine = (a) => {
     const s = agencyStats(a);
@@ -360,6 +439,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     if (m.messageId && db.prepare("SELECT 1 FROM outreach_messages WHERE message_id = ? AND direction = 'in'").get(m.messageId)) return;
     const record = (t, kind, extra = {}) => Number(db.prepare(`INSERT INTO outreach_messages (thread_id, direction, kind, status, email, subject, text, message_id, category, summary)
       VALUES (?, 'in', ?, 'received', ?, ?, ?, ?, ?, ?)`).run(t?.id ?? null, kind, m.from, m.subject, m.text.slice(0, 20000), m.messageId, extra.category ?? null, extra.summary ?? null).lastInsertRowid);
+    if (isBooking(m)) { await handleBooking(m, record); return; }
     if (isBounce(m)) {
       const addrs = [...new Set([...(m.failedRecipients || '').split(/[\s,]+/), ...(m.text.match(/[^\s<>"'():;,]+@[^\s<>"'():;,]+\.[a-z]{2,}/gi) || [])].map((x) => x.toLowerCase()))];
       const t = addrs.map((a) => db.prepare("SELECT * FROM outreach_threads WHERE lower(email) = ? ORDER BY id DESC").get(a)).find(Boolean);
@@ -428,6 +508,8 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       leadLog(Number(id), 'note', `Referred by ${t.email}.`);
     }
     if (d.resume_on && /^\d{4}-\d{2}-\d{2}$/.test(d.resume_on)) updThread(t.id, { resume_on: d.resume_on, status: 'snoozed' });
+    // Any real answer from them is a reply on the dashboard, whatever it says (a no is recorded as declined below).
+    if (!['unsubscribe', 'out_of_office'].includes(d.category)) setStage(t.lead_id, 'replied');
     if (d.stage === 'meeting' || d.category === 'booked') { setStage(t.lead_id, 'meeting'); updThread(t.id, { status: 'meeting' }); }
     if (d.action === 'escalate') {
       addOut(t, { kind: 'reply', text: d.reply_text || '', image: d.image, status: 'held', reason: d.escalate_reason, category: d.category, summary: d.summary });
@@ -504,7 +586,16 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       const age = daysBetween(since, today);
       const steps = t.purpose === 'revive' ? [REVIVE_GAP] : t.purpose === 'partner' ? [] : FOLLOW_UPS;
       const next = steps[t.step - 1];
-      if (next == null) { if (t.purpose !== 'partner' && age >= (steps.at(-1) ?? 0) + 3) updThread(t.id, { status: 'done' }); continue; }
+      if (next == null) {
+        if (t.purpose !== 'partner' && age >= (steps.at(-1) ?? 0) + 3) {
+          updThread(t.id, { status: 'done' });
+          if (t.lead_id && !t.last_reply_at) {
+            db.prepare("UPDATE partner_leads SET next_action = ?, next_action_on = NULL WHERE id = ? AND stage = 'contacted'").run(`No reply after ${t.step} emails. ${AGENT_NAME} has stopped; try another person or channel.`, t.lead_id);
+            leadLog(t.lead_id, 'note', `No reply after ${t.step} emails, so ${AGENT_NAME} stopped writing.`);
+          }
+        }
+        continue;
+      }
       if (age >= next) await queueFollowUp(t, lead, t.purpose === 'revive' ? 2 : t.step);
     }
     // 2. New first emails up to today's cap, on weekdays.
@@ -783,6 +874,8 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
         await once('health_on', () => health());
         if (brain.ai) await once('scout_on', () => scout());
       } else if (localHour() >= 7) await once('settle_on', async () => { if (settleWaitingAccounts) settleWaitingAccounts(); });
+      // Agencies from the pipeline that signed up by themselves, and signed ones that are now active.
+      if (syncPipeline) await once(`sync_${localHour()}`, async () => { syncPipeline(); });
       if (mode() !== 'paused') {
         try { await research(); } catch (e) { event('error', `Bounce research: ${e.message}`); }
         await plan();
