@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PairMundo</title>
-  <meta name="description" content="Find the right au pair or host family anywhere in the world, with verified profiles, two-way reviews and program rules built in.">
+  <title>PairMundo · The au pair app for host families and au pairs worldwide</title>
+  <meta name="description" content="PairMundo is the au pair app where host families and au pairs find each other: swipe, match and chat, with ID checks, two-way reviews and each country's au pair rules built in. Free for au pairs.">
+  <link rel="canonical" href="https://pairmundo.com/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="PairMundo">
   <meta property="og:url" content="https://pairmundo.com/">
@@ -18,13 +19,30 @@
   <meta name="twitter:image" content="https://pairmundo.com/media/share-preview.jpg?v=2">
   <link rel="stylesheet" href="/styles.css">
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[
+    {"@type":"Organization","@id":"https://pairmundo.com/#org","name":"PairMundo","legalName":"PairMundo LLC","url":"https://pairmundo.com/","logo":"https://pairmundo.com/media/email/icon.png","email":"hello@pairmundo.com",
+     "description":"PairMundo is an au pair matching app where host families and au pairs find each other, with ID checks, two-way reviews and each country's au pair rules built in.",
+     "sameAs":["https://www.instagram.com/pairmundo/","https://play.google.com/store/apps/details?id=com.pairmundo.app"]},
+    {"@type":"WebSite","@id":"https://pairmundo.com/#site","name":"PairMundo","url":"https://pairmundo.com/","publisher":{"@id":"https://pairmundo.com/#org"}},
+    {"@type":"MobileApplication","name":"PairMundo","applicationCategory":"LifestyleApplication","operatingSystem":"Android, iOS, Web","url":"https://pairmundo.com/",
+     "description":"Au pair app: host families and au pairs swipe, match and chat, with ID verification and two-way reviews. Free for au pairs.","publisher":{"@id":"https://pairmundo.com/#org"},
+     "offers":{"@type":"Offer","price":"0","priceCurrency":"EUR","description":"Free for au pairs; swiping and matching are free for everyone"}}
+  ]}</script>
 </head>
 <body>
   <header class="topbar">
     <a href="#/" class="brand"><img class="logo" src="/logo.svg" alt="" width="28" height="28"> PairMundo</a>
     <nav id="nav"></nav>
   </header>
-  <main id="app" aria-live="polite"></main>
+  <main id="app" aria-live="polite">
+    <!-- What search engines and visitors without JavaScript see. The app replaces it as soon as it loads. -->
+    <section class="hero"><div class="hero-text">
+      <h1>Swipe. Match. Welcome your au pair.</h1>
+      <p>PairMundo is the au pair app where host families and au pairs from around the world find each other. Swipe right on the profiles you like; when it's mutual, you're matched and can chat. ID checks, two-way reviews and each country's au pair rules are built in. Free for au pairs.</p>
+      <p><a class="btn" href="/#/register?role=family">I'm a host family</a> <a class="btn secondary" href="/#/register?role=aupair">I want to be an au pair</a></p>
+      <p><a href="/about">About PairMundo</a> · <a href="/au-pair-app">Au pair rules by country</a> · <a href="/sv/au-pair-app/sverige" hreflang="sv">Au pair i Sverige</a></p>
+    </div></section>
+  </main>
   <footer id="foot" class="foot"></footer>
   <div id="toast" role="status"></div>
   <script type="module" src="/app.js"></script>
