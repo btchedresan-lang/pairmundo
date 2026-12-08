@@ -96,7 +96,7 @@ async function setLanguage(code) {
 }
 function renderFooter() {
   const $foot = document.getElementById('foot'); if (!$foot) return;
-  $foot.innerHTML = `<a href="/privacy" target="_blank">${tr('Privacy Policy')}</a> · <a href="/terms" target="_blank">${tr('Terms of Use')}</a> · <a href="#/partners">${tr('Our partners')}</a> · <a href="#/guides">${tr('Guides')}</a> · <a href="#/careers">${tr('Careers')}</a>
+  $foot.innerHTML = `<a href="/privacy" target="_blank">${tr('Privacy Policy')}</a> · <a href="/terms" target="_blank">${tr('Terms of Use')}</a> · <a href="#/partners">${tr('Our partners')}</a> · <a href="#/guides">${tr('Guides')}</a> · <a href="#/careers">${tr('Careers')}</a> · <a href="/about">${tr('About')}</a> · <a href="/au-pair-app">${tr('Au pair by country')}</a>
     <label style="margin-left:12px">🌐 <select id="langPick" aria-label="${tr('Language')}">${Object.entries(LANGUAGES).map(([k, v]) => `<option value="${k}" ${k === LANG ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`;
   document.getElementById('langPick').onchange = (e) => setLanguage(e.target.value);
 }
@@ -587,6 +587,21 @@ function appAvailability() {
   }).catch(() => {});
 }
 
+// Points visitors to the au pair page for the country they seem to be in (from the browser's region), so a family in
+// Sweden sees Sweden's rules and one in Germany sees Germany's. Swedish speakers get the Swedish page.
+function localCountryLink() {
+  const cc = (navigator.language.split('-')[1] || '').toUpperCase();
+  if (!cc) return;
+  api('/programs').then(({ programs }) => {
+    const p = programs.find((x) => x.code === cc);
+    const hero = document.querySelector('#app .hero-text');
+    if (!p || !hero) return;
+    const slug = p.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const href = cc === 'SE' && LANG === 'sv' ? '/sv/au-pair-app/sverige' : `/au-pair-app/${slug}`;
+    hero.insertAdjacentHTML('beforeend', `<p class="small" style="margin-top:8px"><a href="${href}">${flag(cc)} ${tr('Au pair in {country}: rules, pocket money and how PairMundo works', { country: esc(country(cc)) })} →</a></p>`);
+  }).catch(() => {});
+}
+
 function landing() {
   const waitForm = (id) => `<form class="waitlist" id="${id}">
       <input name="email" type="email" required autocomplete="email" placeholder="${tr('Your email')}" aria-label="${tr('Your email')}">
@@ -631,6 +646,7 @@ function landing() {
   earlyOfferNote('earlyOffer');
   appAvailability();
   heroMotion();
+  localCountryLink();
   // Someone an ambassador invited sees who, so they know they're in the right place. Not when they scanned a flyer
   // or a salon card (?src=…): they've never met the ambassador, so a stranger's name would only confuse them.
   const ref = refCode();

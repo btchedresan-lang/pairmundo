@@ -37,6 +37,7 @@ import { createBilling } from './billing.js';
 import { mountPartners, PARTNER_OF } from './partners.js';
 import { createSocial, SocialError, socialProviders } from './social.js';
 import { createGeo } from './geo.js';
+import { mountSeo } from './seo.js';
 
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const MAX_PHOTOS = 6;
@@ -4354,6 +4355,7 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
   app.use('/uploads', (_req, res, next) => { res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'"); next(); },
     express.static(UPLOAD_DIR, { maxAge: '7d', fallthrough: false }));
+  mountSeo(app, { db, publicBase }); // robots.txt, sitemap.xml, /about and the au pair pages per country
   app.use(express.static(PUBLIC_DIR, { extensions: ['html'] })); // /privacy and /terms
   app.get(/^\/(?!api).*/, (_req, res) => res.sendFile(join(PUBLIC_DIR, 'index.html')));
 
