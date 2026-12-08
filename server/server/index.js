@@ -29,7 +29,7 @@ const port = Number(process.env.PORT || 3000);
 const backups = createBackups(db);
 backups.start();
 const app = createApp(db, { backups });
-// Flyer distributors' and ambassadors' automatic payouts, Family Pass expiry reminders, "time to look for your next au pair" nudges, "someone new joined" alerts and "finish your profile" and "verify your ID" nudges: check every hour.
+// Flyer distributors' and ambassadors' automatic payouts, Family Pass expiry reminders, "time to look for your next au pair" nudges, "someone new joined" alerts, "finish your profile" and "verify your ID" nudges, and the matching journey's reminders (journey.js): check every hour.
 setInterval(() => {
   demo();
   try { app.sendPassReminders(); } catch (e) { console.error('Pass reminders failed:', e.message); }
@@ -38,6 +38,7 @@ setInterval(() => {
   try { app.sendProfileNudges(); } catch (e) { console.error('Profile nudges failed:', e.message); }
   try { app.sendRatingRequests(); } catch (e) { console.error('Rating requests failed:', e.message); }
   try { app.sendIdNudges(); } catch (e) { console.error('ID nudges failed:', e.message); }
+  try { app.sendJourneyReminders(); } catch (e) { console.error('Journey reminders failed:', e.message); }
   app.sendFlyerPayouts().catch((e) => console.error('Flyer payouts failed:', e.message));
   app.sendRewardPayouts().catch((e) => console.error('Reward payouts failed:', e.message));
 }, 60 * 60 * 1000).unref();

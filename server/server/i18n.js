@@ -554,6 +554,154 @@ export const DICT = {
   "You got this email because you created a {app} account.": {
     es: "Recibes este email porque has creado una cuenta en {app}.", fr: "Vous recevez cet e-mail car vous avez créé un compte {app}.",
     de: "Du bekommst diese E-Mail, weil du ein {app}-Konto erstellt hast.", pt: "Você recebeu este e-mail porque criou uma conta no {app}." },
+  // The matching journey (journey.js): emails and reminders at every step of a match and placement.
+  "overdue": {
+    es: "vencido", fr: "en retard",
+    de: "überfällig", pt: "atrasado" },
+  "Look at their profile and accept if you would like to chat.": {
+    es: "Mira su perfil y acepta si te gustaría hablar.", fr: "Regardez son profil et acceptez si vous aimeriez discuter.",
+    de: "Schau dir das Profil an und nimm an, wenn du chatten möchtest.", pt: "Veja o perfil e aceite se quiser conversar." },
+  "See the request": {
+    es: "Ver la solicitud", fr: "Voir la demande",
+    de: "Anfrage ansehen", pt: "Ver o pedido" },
+  "Here is how it goes from here:": {
+    es: "Así sigue a partir de ahora:", fr: "Voici la suite :",
+    de: "So geht es jetzt weiter:", pt: "Veja como continua daqui:" },
+  "1. Say hello and get to know each other in your chat.": {
+    es: "1. Saluda y conoceos en vuestro chat.", fr: "1. Dites bonjour et faites connaissance dans votre discussion.",
+    de: "1. Sag Hallo und lernt euch im Chat kennen.", pt: "1. Diga olá e conheçam-se no chat." },
+  "2. Meet on a video call.": {
+    es: "2. Veos en una videollamada.", fr: "2. Rencontrez-vous en appel vidéo.",
+    de: "2. Trefft euch per Videoanruf.", pt: "2. Conversem por videochamada." },
+  "3. Agree on dates and propose a placement in the app. PairMundo checks it against the country rules.": {
+    es: "3. Acordad las fechas y proponed una estancia en la app. PairMundo la comprueba con las normas del país.", fr: "3. Mettez-vous d'accord sur les dates et proposez un placement dans l'app. PairMundo le vérifie selon les règles du pays.",
+    de: "3. Einigt euch auf Termine und schlagt in der App eine Vermittlung vor. PairMundo prüft sie anhand der Regeln des Landes.", pt: "3. Combinem as datas e proponham uma estadia no app. O PairMundo confere as regras do país." },
+  "4. Confirm it, sign the au pair agreement together and work through your checklist.": {
+    es: "4. Confirmadla, firmad juntos el acuerdo de au pair y completad vuestra lista.", fr: "4. Confirmez-le, signez ensemble le contrat au pair et avancez dans votre liste.",
+    de: "4. Bestätigt sie, unterschreibt gemeinsam den Au-pair-Vertrag und arbeitet eure Checkliste ab.", pt: "4. Confirmem, assinem juntos o acordo de au pair e completem a lista." },
+  "Say hello": {
+    es: "Saluda", fr: "Dire bonjour",
+    de: "Hallo sagen", pt: "Dizer olá" },
+  "{name} proposed a placement: {start} to {end}, {hours} hours a week, {money} pocket money a month.": {
+    es: "{name} ha propuesto una estancia: del {start} al {end}, {hours} horas a la semana, {money} de dinero de bolsillo al mes.", fr: "{name} a proposé un placement : du {start} au {end}, {hours} heures par semaine, {money} d'argent de poche par mois.",
+    de: "{name} hat eine Vermittlung vorgeschlagen: {start} bis {end}, {hours} Stunden pro Woche, {money} Taschengeld im Monat.", pt: "{name} propôs uma estadia: de {start} a {end}, {hours} horas por semana, {money} de mesada por mês." },
+  "Read it, and confirm it if it suits you. If something should change, tell them in your chat first.": {
+    es: "Léela y confírmala si te va bien. Si algo debería cambiar, díselo antes en vuestro chat.", fr: "Lisez-le et confirmez-le s'il vous convient. Si quelque chose doit changer, dites-le d'abord dans votre discussion.",
+    de: "Lies sie und bestätige sie, wenn sie passt. Wenn sich etwas ändern soll, sag es zuerst im Chat.", pt: "Leia e confirme se servir para você. Se algo precisar mudar, diga primeiro no chat." },
+  "Review the placement": {
+    es: "Revisar la estancia", fr: "Voir le placement",
+    de: "Vermittlung ansehen", pt: "Ver a estadia" },
+  "Your placement is confirmed 🎉": {
+    es: "Tu estancia está confirmada 🎉", fr: "Votre placement est confirmé 🎉",
+    de: "Eure Vermittlung ist bestätigt 🎉", pt: "Sua estadia está confirmada 🎉" },
+  "Here is what comes next:": {
+    es: "Esto es lo que viene ahora:", fr: "Voici la suite :",
+    de: "Das kommt als Nächstes:", pt: "Veja os próximos passos:" },
+  "1. Sign the au pair agreement together.": {
+    es: "1. Firmad juntos el acuerdo de au pair.", fr: "1. Signez ensemble le contrat au pair.",
+    de: "1. Unterschreibt gemeinsam den Au-pair-Vertrag.", pt: "1. Assinem juntos o acordo de au pair." },
+  "2. Work through your checklist: visa, insurance and travel.": {
+    es: "2. Completa tu lista: visado, seguro y viaje.", fr: "2. Avancez dans votre liste : visa, assurance et voyage.",
+    de: "2. Arbeite deine Checkliste ab: Visum, Versicherung und Reise.", pt: "2. Complete sua lista: visto, seguro e viagem." },
+  "3. Mark the placement as started on the first day of the stay.": {
+    es: "3. Marca la estancia como iniciada el primer día.", fr: "3. Indiquez que le placement a commencé le premier jour du séjour.",
+    de: "3. Markiere die Vermittlung am ersten Tag des Aufenthalts als begonnen.", pt: "3. Marque a estadia como iniciada no primeiro dia." },
+  "4. Leave each other a review when it ends.": {
+    es: "4. Dejaos una reseña cuando termine.", fr: "4. Laissez-vous un avis à la fin.",
+    de: "4. Bewertet euch gegenseitig, wenn sie endet.", pt: "4. Deixem uma avaliação um para o outro quando terminar." },
+  "We'll remind you of each step.": {
+    es: "Te recordaremos cada paso.", fr: "Nous vous rappellerons chaque étape.",
+    de: "Wir erinnern dich an jeden Schritt.", pt: "Vamos lembrar você de cada passo." },
+  "Open the agreement": {
+    es: "Abrir el acuerdo", fr: "Ouvrir le contrat",
+    de: "Vertrag öffnen", pt: "Abrir o acordo" },
+  "Open your checklist": {
+    es: "Abrir tu lista", fr: "Ouvrir votre liste",
+    de: "Checkliste öffnen", pt: "Abrir sua lista" },
+  "It takes two minutes and helps the next families and au pairs choose well.": {
+    es: "Lleva dos minutos y ayuda a las próximas familias y au pairs a elegir bien.", fr: "Cela prend deux minutes et aide les prochaines familles et au pairs à bien choisir.",
+    de: "Das dauert zwei Minuten und hilft den nächsten Familien und Au-pairs, gut zu wählen.", pt: "Leva dois minutos e ajuda as próximas famílias e au pairs a escolher bem." },
+  "Leave a review": {
+    es: "Dejar una reseña", fr: "Laisser un avis",
+    de: "Bewertung schreiben", pt: "Deixar uma avaliação" },
+  "You can keep looking in Discover whenever you are ready.": {
+    es: "Puedes seguir buscando en Descubrir cuando quieras.", fr: "Vous pouvez continuer à chercher dans Découvrir quand vous le souhaitez.",
+    de: "Du kannst jederzeit unter Entdecken weitersuchen.", pt: "Você pode continuar procurando em Descobrir quando quiser." },
+  "Open Discover": {
+    es: "Abrir Descubrir", fr: "Ouvrir Découvrir",
+    de: "Entdecken öffnen", pt: "Abrir Descobrir" },
+  "Someone is interested in matching with you and is waiting for your answer.": {
+    es: "Alguien quiere hacer match contigo y espera tu respuesta.", fr: "Quelqu'un aimerait matcher avec vous et attend votre réponse.",
+    de: "Jemand möchte mit dir matchen und wartet auf deine Antwort.", pt: "Alguém quer dar match com você e está esperando sua resposta." },
+  "{n} people are interested in matching with you and are waiting for your answer.": {
+    es: "{n} personas quieren hacer match contigo y esperan tu respuesta.", fr: "{n} personnes aimeraient matcher avec vous et attendent votre réponse.",
+    de: "{n} Personen möchten mit dir matchen und warten auf deine Antwort.", pt: "{n} pessoas querem dar match com você e estão esperando sua resposta." },
+  "See who": {
+    es: "Ver quién", fr: "Voir qui",
+    de: "Ansehen, wer", pt: "Ver quem" },
+  "Next step with {name}: when you agree on dates, propose a placement from your chat.": {
+    es: "Siguiente paso con {name}: cuando acordéis las fechas, proponed una estancia desde vuestro chat.", fr: "Prochaine étape avec {name} : quand vous êtes d'accord sur les dates, proposez un placement depuis votre discussion.",
+    de: "Nächster Schritt mit {name}: Wenn ihr euch auf Termine einigt, schlagt im Chat eine Vermittlung vor.", pt: "Próximo passo com {name}: quando combinarem as datas, proponham uma estadia pelo chat." },
+  "You and {name} have been talking for a while. When you have met on a video call and agree on dates, propose a placement from your chat: PairMundo checks it against the country rules and gives you both a checklist.": {
+    es: "{name} y tú lleváis un tiempo hablando. Cuando os hayáis visto en una videollamada y acordéis las fechas, proponed una estancia desde vuestro chat: PairMundo la comprueba con las normas del país y os da una lista a los dos.", fr: "Vous discutez avec {name} depuis un moment. Quand vous vous serez vus en appel vidéo et serez d'accord sur les dates, proposez un placement depuis votre discussion : PairMundo le vérifie selon les règles du pays et vous donne une liste à tous les deux.",
+    de: "Du und {name} schreibt euch schon eine Weile. Wenn ihr euch per Videoanruf gesehen habt und euch auf Termine einigt, schlagt im Chat eine Vermittlung vor: PairMundo prüft sie anhand der Regeln des Landes und gibt euch beiden eine Checkliste.", pt: "Você e {name} já estão conversando há um tempo. Quando tiverem feito uma videochamada e combinado as datas, proponham uma estadia pelo chat: o PairMundo confere as regras do país e dá uma lista para os dois." },
+  "Open your chat": {
+    es: "Abrir tu chat", fr: "Ouvrir votre discussion",
+    de: "Chat öffnen", pt: "Abrir o chat" },
+  "{name} is still waiting for your answer to their placement proposal.": {
+    es: "{name} sigue esperando tu respuesta a su propuesta de estancia.", fr: "{name} attend toujours votre réponse à sa proposition de placement.",
+    de: "{name} wartet noch auf deine Antwort auf den Vermittlungsvorschlag.", pt: "{name} ainda está esperando sua resposta à proposta de estadia." },
+  "Reminder: {name} is waiting for your answer": {
+    es: "Recordatorio: {name} espera tu respuesta", fr: "Rappel : {name} attend votre réponse",
+    de: "Erinnerung: {name} wartet auf deine Antwort", pt: "Lembrete: {name} está esperando sua resposta" },
+  "Confirm it if it suits you, or tell them in your chat what should change. If you no longer want it, cancel it so they know.": {
+    es: "Confírmala si te va bien, o dile en vuestro chat qué debería cambiar. Si ya no la quieres, cancélala para que lo sepa.", fr: "Confirmez-le s'il vous convient, ou dites dans votre discussion ce qui doit changer. Si vous n'en voulez plus, annulez-le pour que l'autre le sache.",
+    de: "Bestätige sie, wenn sie passt, oder schreib im Chat, was sich ändern soll. Wenn du sie nicht mehr möchtest, sag sie ab, damit die andere Seite Bescheid weiß.", pt: "Confirme se servir para você, ou diga no chat o que deve mudar. Se não quiser mais, cancele para que a outra pessoa saiba." },
+  "Your placement proposal to {name} is still waiting for an answer. A quick message in your chat often helps.": {
+    es: "Tu propuesta de estancia a {name} sigue esperando respuesta. Un mensaje rápido en vuestro chat suele ayudar.", fr: "Votre proposition de placement à {name} attend toujours une réponse. Un petit message dans votre discussion aide souvent.",
+    de: "Dein Vermittlungsvorschlag an {name} wartet noch auf eine Antwort. Eine kurze Nachricht im Chat hilft oft.", pt: "Sua proposta de estadia para {name} ainda está esperando resposta. Uma mensagem rápida no chat costuma ajudar." },
+  "Your au pair agreement with {name} still needs your signature.": {
+    es: "Tu acuerdo de au pair con {name} todavía necesita tu firma.", fr: "Votre contrat au pair avec {name} attend encore votre signature.",
+    de: "Dein Au-pair-Vertrag mit {name} braucht noch deine Unterschrift.", pt: "Seu acordo de au pair com {name} ainda precisa da sua assinatura." },
+  "Reminder: sign your au pair agreement": {
+    es: "Recordatorio: firma tu acuerdo de au pair", fr: "Rappel : signez votre contrat au pair",
+    de: "Erinnerung: Unterschreibe deinen Au-pair-Vertrag", pt: "Lembrete: assine seu acordo de au pair" },
+  "It sets out the hours, days off, holiday and pocket money you agreed, so you both know where you stand. It takes a few minutes.": {
+    es: "Recoge las horas, los días libres, las vacaciones y el dinero de bolsillo que acordasteis, para que los dos sepáis a qué ateneros. Lleva unos minutos.", fr: "Il fixe les heures, les jours de repos, les congés et l'argent de poche convenus, pour que vous sachiez tous les deux où vous en êtes. Cela prend quelques minutes.",
+    de: "Er hält Stunden, freie Tage, Urlaub und Taschengeld fest, auf die ihr euch geeinigt habt, damit ihr beide wisst, woran ihr seid. Das dauert ein paar Minuten.", pt: "Ele registra as horas, folgas, férias e a mesada combinadas, para que os dois saibam o que esperar. Leva poucos minutos." },
+  "Some steps on your placement checklist are overdue.": {
+    es: "Algunos pasos de la lista de tu estancia están vencidos.", fr: "Certaines étapes de la liste de votre placement sont en retard.",
+    de: "Einige Schritte auf deiner Checkliste sind überfällig.", pt: "Alguns passos da lista da sua estadia estão atrasados." },
+  "Some steps on your placement checklist are due this week.": {
+    es: "Algunos pasos de la lista de tu estancia vencen esta semana.", fr: "Certaines étapes de la liste de votre placement sont à faire cette semaine.",
+    de: "Einige Schritte auf deiner Checkliste sind diese Woche fällig.", pt: "Alguns passos da lista da sua estadia vencem esta semana." },
+  "These steps on your placement checklist need you soon:": {
+    es: "Estos pasos de la lista de tu estancia te necesitan pronto:", fr: "Ces étapes de la liste de votre placement vous attendent bientôt :",
+    de: "Diese Schritte auf deiner Checkliste brauchen dich bald:", pt: "Estes passos da lista da sua estadia precisam de você em breve:" },
+  "Tick each one off on your placement page when it is done.": {
+    es: "Márcalos en la página de tu estancia cuando estén hechos.", fr: "Cochez chacune sur la page de votre placement une fois faite.",
+    de: "Hake jeden auf deiner Vermittlungsseite ab, wenn er erledigt ist.", pt: "Marque cada um na página da sua estadia quando estiver feito." },
+  "Your placement with {name} starts on {date}. Once the stay has begun, mark it as started on the placement page.": {
+    es: "Tu estancia con {name} empieza el {date}. Cuando haya comenzado, márcala como iniciada en la página de la estancia.", fr: "Votre placement avec {name} commence le {date}. Une fois le séjour commencé, indiquez-le comme commencé sur la page du placement.",
+    de: "Deine Vermittlung mit {name} beginnt am {date}. Sobald der Aufenthalt begonnen hat, markiere sie auf der Vermittlungsseite als begonnen.", pt: "Sua estadia com {name} começa em {date}. Quando ela começar, marque como iniciada na página da estadia." },
+  "Has your au pair stay started?": {
+    es: "¿Ha empezado tu estancia de au pair?", fr: "Votre séjour au pair a-t-il commencé ?",
+    de: "Hat dein Au-pair-Aufenthalt begonnen?", pt: "Sua estadia de au pair começou?" },
+  "Open the placement": {
+    es: "Abrir la estancia", fr: "Ouvrir le placement",
+    de: "Vermittlung öffnen", pt: "Abrir a estadia" },
+  "Your placement with {name} ended on {date}. Mark it as completed on the placement page, then leave each other a review.": {
+    es: "Tu estancia con {name} terminó el {date}. Márcala como completada en la página de la estancia y dejaos una reseña.", fr: "Votre placement avec {name} s'est terminé le {date}. Indiquez-le comme terminé sur la page du placement, puis laissez-vous un avis.",
+    de: "Deine Vermittlung mit {name} endete am {date}. Markiere sie auf der Vermittlungsseite als abgeschlossen und bewertet euch dann gegenseitig.", pt: "Sua estadia com {name} terminou em {date}. Marque como concluída na página da estadia e depois deixem uma avaliação um para o outro." },
+  "Did your au pair stay end?": {
+    es: "¿Ha terminado tu estancia de au pair?", fr: "Votre séjour au pair est-il terminé ?",
+    de: "Ist dein Au-pair-Aufenthalt zu Ende?", pt: "Sua estadia de au pair terminou?" },
+  "You haven't reviewed {name} yet. Your review helps other families and au pairs choose well.": {
+    es: "Todavía no has valorado a {name}. Tu reseña ayuda a otras familias y au pairs a elegir bien.", fr: "Vous n'avez pas encore laissé d'avis sur {name}. Votre avis aide d'autres familles et au pairs à bien choisir.",
+    de: "Du hast {name} noch nicht bewertet. Deine Bewertung hilft anderen Familien und Au-pairs, gut zu wählen.", pt: "Você ainda não avaliou {name}. Sua avaliação ajuda outras famílias e au pairs a escolher bem." },
+  "Leave a review for {name}": {
+    es: "Deja una reseña para {name}", fr: "Laissez un avis sur {name}",
+    de: "Bewerte {name}", pt: "Deixe uma avaliação para {name}" }
 };
 
 // Swedish lives in its own file, keyed by the same English text.
