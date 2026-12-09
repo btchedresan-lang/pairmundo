@@ -317,7 +317,7 @@ export function mountPipeline(api, { db, wrap, requireRole, HttpError, str, isDa
       contacted: [`Send the follow-up if they haven't replied (${WAIT.contacted} days after the first email).`, daysSince(l.contacted_at) >= WAIT.contacted],
       replied: [`Answer within a day: offer a 15-minute call and send the one-pager for a ${type}.`, true],
       meeting: l.meeting_at && l.meeting_at.slice(0, 10) < day()
-        ? ['Send the recap and the partner agreement, then move it to Agreement sent.', true]
+        ? ['Log how the call went ("How did the call go?" on the partner\'s page): Mundi drafts the email after the call and plans the next step.', true]
         : l.meeting_at ? ['Prepare the call sheet: their pain points, the pitch and the objections to expect.', l.meeting_at.slice(0, 10) <= addDays(1)]
           : ['Book the call and add its date here.', true],
       agreement: ['Chase the signature, and offer to walk through the agreement on a call.', daysSince(l.updated_at) >= WAIT.agreement],
