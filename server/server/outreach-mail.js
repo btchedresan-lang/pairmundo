@@ -70,7 +70,8 @@ export function letter({ subject, body, image, base, lang = 'en', org, unsubscri
   <tr><td colspan="2" style="padding-top:10px"><a href="https://pairmundo.com"><img src="${root}/media/email/signature-banner.png" width="400" alt="The PairMundo app: swipe, match, welcome your au pair" style="display:block;width:100%;max-width:400px;height:auto;border:0;border-radius:12px"></a></td></tr></table>`;
   // As small as mail apps still show legibly, in muted grey: legally it has to stay readable and the link has to work.
   const small = `font-family:${SERIF};font-size:10px;line-height:1.35;color:${MUTED}`;
-  const footer = `<p style="margin:0;${small}">${esc(why)} <a href="${esc(unsubscribeUrl)}" style="color:${MUTED};text-decoration:underline">${esc(f.stop)}</a> (${esc(f.all)}).${postal ? `<br>PairMundo · ${esc(postal)}` : ''}</p>`;
+  // Emails about a call someone booked themselves carry no unsubscribe line when there is no conversation to stop.
+  const footer = unsubscribeUrl ? `<p style="margin:0;${small}">${esc(why)} <a href="${esc(unsubscribeUrl)}" style="color:${MUTED};text-decoration:underline">${esc(f.stop)}</a> (${esc(f.all)}).${postal ? `<br>PairMundo · ${esc(postal)}` : ''}</p>` : '';
   const html = `<!doctype html><html lang="${esc(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(subject)}</title></head>
 <body style="margin:0;padding:0;background:#ffffff"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="padding:20px 16px">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px"><tr><td>
@@ -78,8 +79,8 @@ ${paras.map(p).join('')}${picture}${signature}${footer}
 </td></tr></table></td></tr></table></body></html>`;
   const text = [paras.join('\n\n'), pic?.caption ? `${pic.caption}: ${abs(pic.link || '/')}` : null,
     [...signoff, 'Badji', 'Co-founder & Partnerships, PairMundo', `pairmundo.com${mailbox ? ` · ${mailbox}` : ''}`].join('\n'),
-    `--\n${why} ${f.stop}: ${unsubscribeUrl}${postal ? `\nPairMundo · ${postal}` : ''}`].filter(Boolean).join('\n\n');
-  const headers = { 'List-Unsubscribe': `<${unsubscribeUrl}>${mailbox ? `, <mailto:${mailbox}?subject=unsubscribe>` : ''}`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' };
+    unsubscribeUrl ? `--\n${why} ${f.stop}: ${unsubscribeUrl}${postal ? `\nPairMundo · ${postal}` : ''}` : null].filter(Boolean).join('\n\n');
+  const headers = unsubscribeUrl ? { 'List-Unsubscribe': `<${unsubscribeUrl}>${mailbox ? `, <mailto:${mailbox}?subject=unsubscribe>` : ''}`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } : {};
   return { subject, text, html, headers };
 }
 
@@ -109,9 +110,10 @@ export function createGmailMailbox({ email = process.env.OUTREACH_EMAIL, passwor
   };
   return {
     address: email,
-    async send({ to, subject, text, html, headers = {}, inReplyTo = null, references = [], fromName = 'Badji from PairMundo' }) {
+    // icalEvent ({ method, filename, content }) makes the email a calendar invite that mail apps offer to add.
+    async send({ to, subject, text, html, headers = {}, inReplyTo = null, references = [], fromName = 'Badji from PairMundo', icalEvent = null }) {
       const messageId = `<${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 10)}@${domain}>`;
-      await (await smtp()).sendMail({ from: { name: fromName, address: email }, to, subject, text, html, messageId, headers,
+      await (await smtp()).sendMail({ from: { name: fromName, address: email }, to, subject, text, html, messageId, headers, ...(icalEvent ? { icalEvent } : {}),
         ...(inReplyTo ? { inReplyTo, references: [...references, inReplyTo].filter((v, i, a) => v && a.indexOf(v) === i).join(' ') } : {}) });
       return { messageId };
     },

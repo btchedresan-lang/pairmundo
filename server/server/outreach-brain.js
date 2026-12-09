@@ -29,7 +29,7 @@ Host agencies (they find and support host families in the host country):
 
 Other partners (employers, relocation firms, schools, au pair associations): their families get 30 free days of the Family Pass with the partner's own code, and associations can offer the Closed Loop to member agencies.
 
-Meetings: a 15-minute video call with Badji, booked at {calendar}.`;
+Meetings: a 15-minute video call with Badji, held on PairMundo itself (in the browser, no download or account), booked at {calendar}.`;
 
 export const PLAYBOOK = `Information first: most agencies want more information before they agree to a meeting. So give it freely and never make the call a condition. Answer every question fully by email, send their one-page overview, and keep answering questions by email for as long as they like. Suggest the 15-minute call only once they have the information (their one-pager, or answers to their questions), and always as an option next to "or just reply with your questions". A call is offered once per email at most.
 
