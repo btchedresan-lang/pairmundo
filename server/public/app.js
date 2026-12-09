@@ -3308,7 +3308,7 @@ async function adminLaunchDay() {
 }
 // ---------- Mundi, the outreach agent (server/outreach.js) ----------
 const whenAt = (d) => (d ? new Date(/Z$|T/.test(d) ? d : `${d.replace(' ', 'T')}Z`).toLocaleString(LANG, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
-const OUT_KIND = { first: 'First email', revive: 'Re-engagement', follow_up: 'Follow-up', reply: 'Answer', nudge: 'Partner nudge', checkin: 'Check-in', auto: 'Auto-reply', bounce: 'Bounce', unmatched: 'Unmatched' };
+const OUT_KIND = { recap: 'Email after the call', first: 'First email', revive: 'Re-engagement', follow_up: 'Follow-up', reply: 'Answer', nudge: 'Partner nudge', checkin: 'Check-in', auto: 'Auto-reply', bounce: 'Bounce', unmatched: 'Unmatched' };
 const OUT_MODE = { approval: 'asks your OK before every email', auto: 'is running on its own', paused: 'is paused' };
 const OUT_TABS = [['today', 'Today'], ['agencies', 'Partner agencies'], ['activity', 'Activity'], ['contacts', 'Do not contact'], ['settings', 'Settings']];
 async function adminOutreach(head, part) {
@@ -3323,7 +3323,7 @@ async function adminOutreach(head, part) {
     ${m.note ? `<p class="small">In-app note too: <em>${esc(m.note)}</em></p>` : ''}
     <p class="muted small">${m.image ? `Picture under the words: <a href="/media/email/${esc(m.image)}" target="_blank">${esc(m.image)}</a>. ` : ''}Your signature and the small unsubscribe line are added when it's sent.${m.thread?.onepager ? ` <a href="${esc(m.thread.onepager)}" target="_blank">Their one-pager</a>.` : ''}</p>
     ${m.thread?.callsheet ? `<details><summary>Call sheet</summary><pre style="white-space:pre-wrap">${esc(m.thread.callsheet)}</pre></details>` : ''}
-    <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn sm" data-act="${m.kind === 'reply' ? 'send' : 'approve'}">${m.kind === 'reply' ? 'Send now' : 'Approve'}</button>
+    <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn sm" data-act="${['reply', 'recap'].includes(m.kind) ? 'send' : 'approve'}">${['reply', 'recap'].includes(m.kind) ? 'Send now' : 'Approve'}</button>
       <button class="btn ghost sm" data-act="save">Save changes</button><button class="btn ghost sm" data-act="skip">Don't send</button>
       ${m.status === 'held' && m.thread ? `<button class="btn ghost sm" data-thread="${m.thread.id}" data-t="handled">I answered myself</button>` : ''}
       ${m.thread ? `<button class="btn ghost sm" data-thread="${m.thread.id}" data-t="stop">Stop this conversation</button>` : ''}</div></div>`;
@@ -4339,6 +4339,13 @@ async function pipelineLead(head, id) {
         <input name="next_action_on" type="date" value="${esc(l.next_action_on)}" style="width:auto"><button class="btn sm">Save</button></form>
       <form id="stageForm" class="row" style="margin-top:10px"><label>Stage</label><select name="stage" style="width:auto" ${locked ? 'disabled' : ''}>${opts(stageOpts, l.stage)}</select><button class="btn ghost sm" ${locked ? 'disabled' : ''}>Move</button>
         ${admin ? '' : '<span class="muted small">Only Badji marks a partner signed, once the agreement is signed.</span>'}</form></div>
+    <form class="card" id="callForm"><h3>📝 How did the call go?</h3>
+      <p class="muted small" style="margin-top:0">Pick one and write a few lines in your own words. Mundi drafts the email after the call, sets the next step and its date, and moves the stage.</p>
+      <div class="chips" style="margin-bottom:10px">${Object.entries(CALL_OUTCOME).map(([k, v]) => `<label class="chip chip-toggle"><input type="radio" name="outcome" value="${k}" required style="width:auto;margin:0 6px 0 0">${v}</label>`).join('')}</div>
+      <textarea name="notes" rows="4" placeholder="What they said, what they need, what you promised. For example: likes the Closed Loop, worried families go around them, wants the one-pager for their team, call again in January."></textarea>
+      <div class="row" style="margin-top:8px"><label class="small">Call on</label><input name="held_on" type="date" value="${new Date().toLocaleDateString('sv-SE')}" max="${new Date().toLocaleDateString('sv-SE')}" style="width:auto">
+        <button class="btn sm">Save, Mundi plans the rest</button></div></form>
+    <div id="calls"></div>
     <form class="card" id="logForm"><h3>Log what happened</h3><div class="row"><select name="kind" style="width:auto">${opts({ email: ACT_KIND.email, reply: ACT_KIND.reply, call: ACT_KIND.call, meeting: ACT_KIND.meeting, note: ACT_KIND.note }, 'note')}</select>
       <input name="body" required placeholder="What was said or sent" style="flex:1;min-width:200px"><button class="btn sm">Log</button></div>
       <p class="muted small">Logging a reply moves a contacted partner to Replied; logging a meeting moves it to Meeting.</p></form>
@@ -4371,6 +4378,14 @@ async function pipelineLead(head, id) {
   document.getElementById('stageForm').onsubmit = (e) => { e.preventDefault(); save({ stage: e.target.stage.value }, 'Moved'); };
   document.getElementById('dealForm').onsubmit = (e) => { e.preventDefault(); save({ ...formData(e.target), onboarding_done: e.target.onboarding_done.checked }); };
   document.getElementById('leadEdit').onsubmit = (e) => { e.preventDefault(); save(formData(e.target)); };
+  document.querySelectorAll('#callForm input[name=outcome]').forEach((r) => { r.onchange = () => document.querySelectorAll('#callForm .chip-toggle').forEach((c) => c.classList.toggle('on', c.contains(document.querySelector('#callForm input[name=outcome]:checked')))); });
+  document.getElementById('callForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    try { await api(`/pipeline/leads/${l.id}/meetings`, { method: 'POST', body: formData(e.target) }); toast('Saved. Mundi is planning the next steps…'); e.target.reset(); e.target.querySelectorAll('.chip-toggle').forEach((c) => c.classList.remove('on')); pipelineCalls(l.id, admin); }
+    catch (err) { toast(err.message); } finally { btn.disabled = false; }
+  };
+  pipelineCalls(l.id, admin);
   document.getElementById('logForm').onsubmit = async (e) => {
     e.preventDefault();
     try { await api(`/pipeline/leads/${l.id}/activity`, { method: 'POST', body: formData(e.target) }); toast('Logged'); route(); } catch (err) { toast(err.message); }
@@ -4384,6 +4399,49 @@ async function pipelineLead(head, id) {
     if (!confirm(`Delete ${l.name} and its history?`)) return;
     try { await api(`/pipeline/leads/${l.id}`, { method: 'DELETE' }); toast('Deleted'); go('#/pipeline/leads'); } catch (err) { toast(err.message); }
   };
+}
+
+const CALL_OUTCOME = { great: '🎉 Went great', interested: '🤔 Interested, needs info', later: '⏳ Not now', no: '🙅 Said no', no_show: '👻 Didn\'t happen' };
+// The calls logged for one partner, with what Mundi planned from each: the next step, what's left for Badji, and the email after the call.
+async function pipelineCalls(leadId, admin) {
+  const box = document.getElementById('calls'); if (!box) return;
+  let r;
+  try { r = await api(`/pipeline/leads/${leadId}/meetings`); } catch { return; }
+  if (!document.body.contains(box)) return;
+  const call = (m) => {
+    const p = m.plan; const e = m.email;
+    const sent = e && e.status === 'sent'; const open = e && ['draft', 'queued', 'held', 'failed'].includes(e.status);
+    return `<div class="card" data-call="${m.id}"><div class="spread"><strong>${fmtDate(m.held_on)} · ${CALL_OUTCOME[m.outcome] || esc(m.outcome_label)}</strong><span class="muted small">${esc(m.user_name || '')}</span></div>
+      ${m.notes ? `<p style="white-space:pre-wrap">${esc(m.notes)}</p>` : ''}
+      ${m.status === 'planning' ? '<p class="muted">⏳ Mundi is reading your notes and planning the next steps…</p>'
+      : m.status === 'failed' ? `<p>Mundi couldn't plan this one: ${esc(m.error || 'unknown error')}</p><button class="btn ghost sm" data-replan="${m.id}">Try again</button>`
+      : `<div style="border-left:3px solid var(--brand);padding-left:12px">
+          ${p.summary ? `<p><strong>🤖 Mundi:</strong> ${esc(p.summary)}</p>` : ''}
+          <p><strong>Next step:</strong> ${esc(p.next_action || '')} <span class="muted">(due ${fmtDate(p.next_action_on)})</span></p>
+          ${p.tasks?.length ? `<p style="margin-bottom:4px"><strong>For you:</strong></p><ul style="margin-top:0">${p.tasks.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+          ${p.note ? `<p class="small">${esc(p.note)}</p>` : ''}${p.no_email ? `<p class="small">✉️ ${esc(p.no_email)}</p>` : ''}
+          ${p.onepager ? `<p class="small"><a href="${esc(p.onepager)}" target="_blank">Their one-pager</a> is linked under the email.</p>` : ''}</div>
+        ${e ? `<div style="margin-top:10px"><div class="spread"><strong>✉️ Email after the call</strong><span class="chip ${sent ? 'ok' : open ? 'warn' : ''}">${sent ? `Sent ${fmtDate(e.sent_at)}` : e.status === 'queued' ? 'Sending' : open ? 'Waiting for your OK' : 'Not sent'}</span></div>
+          ${open && admin ? `<div class="field"><label>Subject</label><input data-f="subject" value="${esc(e.subject || '')}"></div><div class="field"><textarea data-f="text" rows="9">${esc(e.text || '')}</textarea></div>
+            <p class="muted small">To ${esc(e.email)}. ${e.image ? `Picture under the words: <a href="/media/email/${esc(e.image)}" target="_blank">${esc(e.image)}</a>. ` : ''}Your signature is added when it's sent.</p>
+            <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn sm" data-msg="${e.id}" data-act="send">Send now</button><button class="btn ghost sm" data-msg="${e.id}" data-act="save">Save changes</button>
+              <button class="btn ghost sm" data-msg="${e.id}" data-act="skip">Don't send</button><button class="btn ghost sm" data-replan="${m.id}">Plan again</button></div>`
+          : `<details><summary class="small">${esc(e.subject || 'The email')}</summary><pre style="white-space:pre-wrap">${esc(e.text || '')}</pre></details>${open ? '<p class="muted small">Waiting for Badji\'s OK.</p>' : ''}`}</div>` : ''}`}</div>`;
+  };
+  box.innerHTML = r.meetings.length ? `<h3 style="margin:8px 0">Calls (${r.meetings.length})</h3>${r.meetings.map(call).join('')}` : '';
+  box.querySelectorAll('[data-msg]').forEach((b) => { b.onclick = async () => {
+    const c = b.closest('[data-call]'); const body = { action: b.dataset.act };
+    c.querySelectorAll('[data-f]').forEach((f) => { body[f.dataset.f] = f.value; });
+    b.disabled = true;
+    try { await api(`/admin/outreach/messages/${b.dataset.msg}`, { method: 'POST', body }); toast({ send: 'Sent', save: 'Saved', skip: 'Dropped' }[body.action]); pipelineCalls(leadId, admin); }
+    catch (err) { toast(err.message); b.disabled = false; }
+  }; });
+  box.querySelectorAll('[data-replan]').forEach((b) => { b.onclick = async () => {
+    b.disabled = true; toast('Mundi is planning again…');
+    try { await api(`/pipeline/meetings/${b.dataset.replan}/plan`, { method: 'POST' }); route(); } catch (err) { toast(err.message); b.disabled = false; }
+  }; });
+  // While Mundi is still planning, look again in a few seconds.
+  if (r.meetings.some((m) => m.status === 'planning')) setTimeout(() => { if (document.body.contains(box)) pipelineCalls(leadId, admin); }, 4000);
 }
 
 async function pipelineImport(head) {
