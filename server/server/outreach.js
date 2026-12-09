@@ -19,6 +19,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { letter, MEDIA } from './outreach-mail.js';
+import { fallbackBrain, MEETING_OUTCOMES } from './outreach-brain.js';
 import { nameKey, siteHost } from './partners.js';
 
 /** New emails a day (follow-ups and nudges included; answers to replies don't count) while the mailbox warms up. */
@@ -119,6 +120,18 @@ CREATE TABLE IF NOT EXISTS outreach_messages (
   created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE INDEX IF NOT EXISTS outreach_messages_status ON outreach_messages(status, direction);
 CREATE INDEX IF NOT EXISTS outreach_messages_mid ON outreach_messages(message_id);
+-- Badji's notes after a call with a partner, and what Mundi planned from them (JSON: summary, next step, tasks, the email).
+CREATE TABLE IF NOT EXISTS partner_meetings (
+  id INTEGER PRIMARY KEY,
+  lead_id INTEGER NOT NULL REFERENCES partner_leads(id) ON DELETE CASCADE,
+  user_id INTEGER,
+  held_on TEXT NOT NULL,
+  outcome TEXT NOT NULL,                 -- great | interested | later | no | no_show
+  notes TEXT,
+  status TEXT NOT NULL DEFAULT 'planning', -- planning | planned | failed
+  plan TEXT, message_id INTEGER, error TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE INDEX IF NOT EXISTS partner_meetings_lead ON partner_meetings(lead_id);
 CREATE TABLE IF NOT EXISTS outreach_events (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 `);
   // After a permanent bounce: when Mundi looked for another way in, and what it found that it hasn't tried yet (JSON).
@@ -240,7 +253,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     const lead = leadOf(t); const ag = agencyOf(t);
     const subject = m.subject || (t.subject ? (/^re:/i.test(t.subject) ? t.subject : `Re: ${t.subject}`) : 'PairMundo');
     // Answers and follow-ups show the prospect's own one-pager under the words, once there is one.
-    const image = ['reply', 'follow_up'].includes(m.kind) && t.onepager && m.image && MEDIA[m.image]
+    const image = ['reply', 'follow_up', 'recap'].includes(m.kind) && t.onepager && m.image && MEDIA[m.image]
       ? { src: `/media/email/${m.image}`, alt: MEDIA[m.image].alt, link: `/partner-summary/${t.token}`, caption: ONEPAGER_CAPTION[langOf(lead || ag)] || ONEPAGER_CAPTION.en } : m.image || 'swipe-match-chat.jpg';
     return letter({ subject, body: m.text, image, base: publicBase(), lang: langOf(lead || ag), org: lead?.name || ag?.name, partner: t.purpose === 'partner',
       unsubscribeUrl: `${publicBase()}/api/outreach/unsubscribe/${t.token}`, mailbox: mailbox?.address });
@@ -589,6 +602,81 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     return msgs.length;
   };
 
+  // ---------- after a call ----------
+  // Badji logs how a call went in a few words (Partnerships > the partner); Mundi reads the notes with everything it knows
+  // about them, sets the next step and its date, moves the stage, and drafts the email that follows the call. That email
+  // always waits for his OK, since it confirms what he said on the call.
+  const meetingPlanning = new Set();
+  const meetingView = (x) => {
+    const msg = x.message_id ? db.prepare('SELECT * FROM outreach_messages WHERE id = ?').get(x.message_id) : null;
+    return { id: x.id, lead_id: x.lead_id, held_on: x.held_on, outcome: x.outcome, outcome_label: MEETING_OUTCOMES[x.outcome] || x.outcome, notes: x.notes, status: x.status,
+      error: x.error, created_at: x.created_at, user_name: x.user_id ? db.prepare('SELECT name FROM users WHERE id = ?').get(x.user_id)?.name ?? null : null,
+      plan: x.plan ? JSON.parse(x.plan) : null, email: msg ? messageView(msg) : null };
+  };
+  const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !Number.isNaN(Date.parse(v));
+  const planMeeting = async (id) => {
+    if (meetingPlanning.has(id)) return null;
+    meetingPlanning.add(id);
+    try {
+      const mt = db.prepare('SELECT * FROM partner_meetings WHERE id = ?').get(id);
+      if (!mt || mt.status !== 'planning') return null;
+      const lead = db.prepare('SELECT * FROM partner_leads WHERE id = ?').get(mt.lead_id);
+      if (!lead) { db.prepare("UPDATE partner_meetings SET status = 'failed', error = 'The partner was deleted.' WHERE id = ?").run(id); return null; }
+      let t = db.prepare('SELECT * FROM outreach_threads WHERE lead_id = ? ORDER BY id DESC').get(lead.id);
+      const earlier = db.prepare('SELECT * FROM partner_meetings WHERE lead_id = ? AND id < ? ORDER BY id').all(lead.id, id)
+        .map((x) => `${x.held_on} (${MEETING_OUTCOMES[x.outcome] || x.outcome}): ${x.notes || ''}`).join('\n');
+      const input = { lead: { ...lead, lang: langOf(lead) }, outcome: mt.outcome, notes: mt.notes, heldOn: mt.held_on, today: day(), history: t ? historyOf(t) : '', earlier, calendar: calendar() };
+      let p; let note = null;
+      try { p = brain.afterMeeting ? await brain.afterMeeting(input) : null; } catch (e) { note = `Claude couldn't plan this one (${e.message}), so this is the plain version: check it before it goes.`; }
+      if (!p) p = await fallbackBrain.afterMeeting(input);
+      // What Mundi decided, applied to the pipeline.
+      const nextOn = isDay(p.next_action_on) && p.next_action_on >= day() ? p.next_action_on : day(addDays(2));
+      const fields = { next_action: str(p.next_action, 300) || null, next_action_on: nextOn };
+      if (p.pain_point) fields.objection = String(p.pain_point).slice(0, 500);
+      fields.notes = `${lead.notes ? `${lead.notes}\n\n` : ''}Call ${mt.held_on} (${MEETING_OUTCOMES[mt.outcome] || mt.outcome}): ${mt.notes || ''}`.slice(-5000);
+      if (mt.outcome === 'no_show' && lead.stage === 'meeting') {
+        // The call didn't happen: back to replied, so it isn't counted as a meeting until a new time is booked.
+        db.prepare("UPDATE partner_leads SET stage = 'replied', updated_at = datetime('now') WHERE id = ?").run(lead.id);
+        leadLog(lead.id, 'stage', "The call didn't happen, so moved back to replied until a new time is booked.");
+      } else if (p.stage === 'declined') setStage(lead.id, 'declined');
+      else if (p.stage === 'agreement' || p.stage === 'meeting') setStage(lead.id, p.stage);
+      const keys = Object.keys(fields);
+      db.prepare(`UPDATE partner_leads SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...keys.map((k) => fields[k]), lead.id);
+      // The email that follows the call, in the same thread when there is one.
+      let msgId = null; let noEmail = null;
+      if (!p.email?.text) noEmail = 'Mundi wrote no email for this one.';
+      else if (!lead.email || !validEmail(lead.email)) noEmail = 'There is no email address for them: add one under Contact details and log again, or send it yourself.';
+      else if (suppressed(lead.email)) noEmail = `${lead.email} is on the do-not-contact list, so there is no email.`;
+      else {
+        if (!t || normEmail(t.email) !== normEmail(lead.email) || t.status === 'bounced') t = newThread({ leadId: lead.id, email: lead.email, purpose: 'prospect' });
+        // A call replaces whatever cold email was still waiting.
+        db.prepare("UPDATE outreach_messages SET status = 'skipped', reason = 'Replaced by the email after the call' WHERE thread_id = ? AND direction = 'out' AND status IN ('draft', 'queued') AND kind IN ('first', 'revive', 'follow_up', 'recap')").run(t.id);
+        updThread(t.id, { status: p.stage === 'declined' ? 'closed' : 'meeting', ...(p.onepager?.headline ? { onepager: JSON.stringify(p.onepager) } : {}), ...(t.subject ? {} : { subject: p.email.subject || null }) });
+        t = thread(t.id);
+        msgId = addOut(t, { kind: 'recap', subject: t.root_message_id ? null : (p.email.subject || null), text: p.email.text, image: MEDIA[p.email.image] ? p.email.image : 'swipe-match-chat.jpg',
+          status: 'draft', category: 'meeting', summary: `After the call: ${p.summary || MEETING_OUTCOMES[mt.outcome]}` });
+      }
+      const plan = { summary: p.summary || '', next_action: fields.next_action, next_action_on: nextOn, stage: p.stage || '', tasks: (p.tasks || []).filter(Boolean).slice(0, 8),
+        onepager: t?.onepager && p.onepager?.headline ? `/partner-summary/${t.token}` : null, no_email: noEmail, note, ai: !!brain.ai && !note };
+      db.prepare("UPDATE partner_meetings SET status = 'planned', plan = ?, message_id = ?, error = NULL WHERE id = ?").run(JSON.stringify(plan), msgId, id);
+      leadLog(lead.id, 'note', `Planned after the call: ${plan.next_action || 'next step set'} (due ${nextOn}).${msgId ? ' The email after the call is waiting for your OK.' : ''}${plan.tasks.length ? ` For you: ${plan.tasks.join('; ').replace(/\.+$/, '')}.` : ''}`);
+      event('meeting', `${lead.name}: planned the next steps after the call.`);
+      tellBadji(`After your call with ${lead.name}`, [`${plan.summary}`, '', `Next step: ${plan.next_action} (due ${nextOn}).`,
+        plan.tasks.length ? `\nFor you:\n${plan.tasks.map((x) => `- ${x}`).join('\n')}` : '',
+        msgId ? `\nThe email after the call is ready for your OK (Partnerships > ${lead.name}, or ${AGENT_NAME}):\n\n${p.email.text}` : noEmail ? `\n${noEmail}` : '',
+        plan.onepager ? `\nTheir one-pager: ${publicBase()}${plan.onepager}` : '', `\nOpen ${lead.name}: ${publicBase()}/#/pipeline/lead/${lead.id}`].filter((x) => x !== '').join('\n'));
+      return meetingView(db.prepare('SELECT * FROM partner_meetings WHERE id = ?').get(id));
+    } catch (e) {
+      db.prepare("UPDATE partner_meetings SET status = 'failed', error = ? WHERE id = ?").run(String(e.message).slice(0, 300), id);
+      event('error', `Planning after a call: ${e.message}`);
+      return null;
+    } finally { meetingPlanning.delete(id); }
+  };
+  /** Calls that passed without notes, for the daily summary. */
+  const callsToLog = () => db.prepare(`SELECT l.id, l.name, l.meeting_at FROM partner_leads l WHERE l.stage = 'meeting' AND l.meeting_at IS NOT NULL
+      AND l.meeting_at >= datetime('now', '-14 days') AND NOT EXISTS (SELECT 1 FROM partner_meetings m WHERE m.lead_id = l.id AND m.created_at >= substr(l.meeting_at, 1, 10))`).all()
+    .filter((l) => l.meeting_at.slice(0, 16) < new Date(now()).toLocaleString('sv-SE', { timeZone: HOME_TZ, hour12: false }).slice(0, 16));
+
   // ---------- planning the day ----------
   const leadOk = (l, known) => l.email && validEmail(l.email) && !suppressed(l.email) && !known.has(normEmail(l.email));
   const draftFirst = async (l, purpose) => {
@@ -886,9 +974,10 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       `Replies: ${replies.filter((r) => !/bounce/.test(r.category || '')).length}${replies.length ? `\n${replies.map((r) => `- ${r.email || '?'}: ${r.category || 'new'}${r.summary ? `, ${r.summary}` : ''}`).join('\n')}` : ''}`,
       held.length ? `\nWaiting for you (${held.length}):\n${held.map((h) => `- ${h.email}: ${h.reason || h.summary}`).join('\n')}` : '',
       drafts ? `\n${drafts} email${drafts === 1 ? '' : 's'} waiting for your OK in Admin.` : '',
+      (() => { const c = callsToLog(); return c.length ? `\nCalls to log (${c.length}): open the partner and fill in "How did the call go?", and ${AGENT_NAME} plans the rest.\n${c.map((l) => `- ${l.name} (${l.meeting_at}): ${publicBase()}/#/pipeline/lead/${l.id}`).join('\n')}` : ''; })(),
       events.length ? `\nAlso:\n${events.map((e) => `- ${e.body}`).join('\n')}` : ''].filter((x) => x !== '');
     set('digest_at', iso());
-    if (!sent.length && !replies.length && !held.length && !drafts && !events.length) return null;
+    if (!sent.length && !replies.length && !held.length && !drafts && !events.length && !callsToLog().length) return null;
     await tellBadji(`Today: ${sent.reduce((a, x) => a + x.n, 0)} sent, ${replies.filter((r) => !/bounce/.test(r.category || '')).length} replies${held.length ? `, ${held.length} need you` : ''}`, lines.join('\n'));
     return lines.join('\n');
   };
@@ -923,6 +1012,8 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
         try { await research(); } catch (e) { event('error', `Bounce research: ${e.message}`); }
         await plan();
       }
+      // Calls whose planning was cut short (a restart): plan them now.
+      for (const m of db.prepare("SELECT id FROM partner_meetings WHERE status = 'planning' AND created_at <= datetime('now', '-3 minutes')").all()) await planMeeting(m.id);
       await sendDue();
       if (localHour() >= 17) await once('digest_on', () => digest());
     } finally { running = false; }
@@ -1071,6 +1162,46 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
     return { ok: true };
   }));
   api.delete('/admin/outreach/suppression/:id', admin, wrap((req) => ({ removed: db.prepare('DELETE FROM outreach_suppression WHERE id = ?').run(Number(req.params.id)).changes })));
+  // Logging a call: a quick form on the partner's page. Mundi plans the rest in the background (a few seconds with Claude).
+  const staff = requireRole('admin', 'partner_manager');
+  const workableLead = (id, user) => {
+    const l = db.prepare('SELECT * FROM partner_leads WHERE id = ?').get(Number(id));
+    if (!l) throw notFound();
+    if (user.role !== 'admin' && l.owner_id !== user.id) throw new HttpError(403, 'Only the owner of this partner or the admin can log its calls.');
+    return l;
+  };
+  api.get('/pipeline/leads/:id/meetings', staff, wrap((req) => {
+    const l = workableLead(req.params.id, req.user);
+    return { outcomes: MEETING_OUTCOMES, ai: !!brain.ai, meetings: db.prepare('SELECT * FROM partner_meetings WHERE lead_id = ? ORDER BY held_on DESC, id DESC').all(l.id).map(meetingView) };
+  }));
+  api.post('/pipeline/leads/:id/meetings', staff, wrap((req, res) => {
+    const l = workableLead(req.params.id, req.user);
+    const b = req.body || {};
+    const outcome = Object.hasOwn(MEETING_OUTCOMES, b.outcome) ? b.outcome : null;
+    if (!outcome) throw bad('Choose how the call went.');
+    const notes = str(b.notes, 5000);
+    if (!notes && outcome !== 'no_show') throw bad('Write a few words about the call: what they said and what you agreed.');
+    const heldOn = b.held_on ? String(b.held_on) : day();
+    if (!isDay(heldOn) || heldOn > day()) throw bad('The call date is today or earlier.');
+    const id = Number(db.prepare('INSERT INTO partner_meetings (lead_id, user_id, held_on, outcome, notes) VALUES (?,?,?,?,?)').run(l.id, req.user.id, heldOn, outcome, notes || null).lastInsertRowid);
+    db.prepare('INSERT INTO partner_activity (lead_id, user_id, kind, body) VALUES (?,?,?,?)').run(l.id, req.user.id, 'call', `${MEETING_OUTCOMES[outcome]}${notes ? `: ${notes}` : '.'}`);
+    // A call that happened is a meeting on the dashboard, even when it was never booked through the calendar.
+    if (outcome !== 'no_show' && ['target', 'contacted', 'replied'].includes(l.stage)) setStage(l.id, 'meeting', { meeting_at: `${heldOn} 00:00` });
+    planMeeting(id).catch(() => {});
+    res.status(201);
+    return meetingView(db.prepare('SELECT * FROM partner_meetings WHERE id = ?').get(id));
+  }));
+  api.post('/pipeline/meetings/:id/plan', staff, wrap(async (req) => {
+    const mt = db.prepare('SELECT * FROM partner_meetings WHERE id = ?').get(Number(req.params.id));
+    if (!mt) throw notFound();
+    workableLead(mt.lead_id, req.user);
+    if (mt.status === 'planned' && mt.message_id) {
+      // Planning again: the earlier draft goes, a new one comes.
+      db.prepare("UPDATE outreach_messages SET status = 'skipped', reason = 'Planned again' WHERE id = ? AND status IN ('draft', 'queued', 'held')").run(mt.message_id);
+    }
+    db.prepare("UPDATE partner_meetings SET status = 'planning', error = NULL WHERE id = ?").run(mt.id);
+    return (await planMeeting(mt.id)) || meetingView(db.prepare('SELECT * FROM partner_meetings WHERE id = ?').get(mt.id));
+  }));
   const runJob = async (job) => {
     if (job === 'health') return health();
     if (job === 'scout') { if (!brain.ai) throw bad('Scouting needs ANTHROPIC_API_KEY.'); return scout(); }
@@ -1080,7 +1211,7 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
   };
   api.post('/admin/outreach/run', admin, wrap((req) => runJob(req.body?.job)));
 
-  return { tick, runJob, health, scout, digest, plan, sendDue, pollInbox, status, research, retryBookings,
+  return { tick, runJob, health, scout, digest, plan, sendDue, pollInbox, status, research, retryBookings, planMeeting,
     // For the calls held in PairMundo (meetings.js).
     get, set, event, notifyTo, mailbox, applyBooking, bookingThread, threadForLead, calendar };
 }

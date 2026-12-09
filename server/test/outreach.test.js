@@ -476,3 +476,68 @@ test('the Meeting count shows only calls still to come; a passed or missed call 
   assert.ok(!list.includes('Past Call Agency') && !list.includes('No Date Agency'));
   assert.ok(p.leads.some((l) => l.name === 'Past Call Agency'));
 });
+
+test('after a call: Badji logs how it went in a few words, and Mundi plans the next step, moves the stage and drafts the email after the call', async () => {
+  await call(admin, 'POST', '/admin/outreach/settings', { mode: 'auto' });
+  const seen = [];
+  brain.afterMeeting = async (x) => { seen.push(x); return { summary: 'Keen on the Closed Loop; wants the agreement.', pain_point: 'Families going around the agency', stage: 'agreement',
+    next_action: 'Send the partner agreement to Prys.', next_action_on: '2099-01-02', tasks: ['Send the partner agreement'],
+    email: { subject: 'Thank you for today', text: 'Hi Prys,\n\nThank you for the call.\n\nWarm regards,\nBadji', image: 'closed-loop-for-agencies.jpg' },
+    onepager: { headline: 'The Closed Loop for OmniePres', intro: 'Made for you.', points: [{ title: 'No going around you', text: 'Contacts stay hidden.' }], terms: ['3 months free'], next_step: 'Sign the agreement.' } }; };
+  const id = Number(db.prepare("INSERT INTO partner_leads (name, email, country, kind, stage, meeting_at, contact_name) VALUES ('Call Test Agency', 'prys@calltest.test', 'ES', 'host', 'meeting', ?, 'Prys')").run(new Date(Date.now() - 86400000).toISOString().slice(0, 10) + ' 09:30').lastInsertRowid);
+  const digestBefore = await app.outreach.digest();
+  assert.match(digestBefore, /Calls to log[\s\S]*Call Test Agency/);
+  assert.equal((await call(admin, 'POST', `/pipeline/leads/${id}/meetings`, { outcome: 'great' })).status, 400, 'notes are needed');
+  assert.equal((await call(admin, 'POST', `/pipeline/leads/${id}/meetings`, { outcome: 'maybe', notes: 'x' })).status, 400);
+  const r = await call(admin, 'POST', `/pipeline/leads/${id}/meetings`, { outcome: 'great', notes: 'Loves the Closed Loop. Worried families go around them. Wants the agreement this week.' });
+  assert.equal(r.status, 201);
+  let m;
+  for (let i = 0; i < 50; i++) { m = (await call(admin, 'GET', `/pipeline/leads/${id}/meetings`)).body.meetings[0]; if (m.status !== 'planning') break; await new Promise((res) => setTimeout(res, 20)); }
+  assert.equal(m.status, 'planned');
+  assert.match(seen[0].notes, /Closed Loop/);
+  assert.equal(m.plan.next_action, 'Send the partner agreement to Prys.');
+  assert.deepEqual(m.plan.tasks, ['Send the partner agreement']);
+  assert.ok(m.plan.onepager.startsWith('/partner-summary/'));
+  // Even when Mundi runs on its own, the email after a call waits for Badji: it confirms what he said.
+  assert.equal(m.email.status, 'draft');
+  assert.equal(m.email.kind, 'recap');
+  const l = db.prepare('SELECT * FROM partner_leads WHERE id = ?').get(id);
+  assert.equal(l.stage, 'agreement');
+  assert.equal(l.next_action_on, '2099-01-02');
+  assert.equal(l.objection, 'Families going around the agency');
+  assert.match(l.notes, /Call \d{4}-\d{2}-\d{2} \(Went great/);
+  const acts = db.prepare('SELECT kind, body FROM partner_activity WHERE lead_id = ?').all(id);
+  assert.ok(acts.some((a) => a.kind === 'call' && /Loves the Closed Loop/.test(a.body)));
+  assert.ok(acts.some((a) => /Planned after the call/.test(a.body)));
+  assert.ok(outbox.some((x) => /After your call with Call Test Agency/.test(x.subject)));
+  assert.doesNotMatch(await app.outreach.digest() || '', /Call Test Agency \(/, 'a logged call is no longer on the list to log');
+  // One tap sends it, signed Badji, with the one-pager under the words.
+  const before = sent.length;
+  const s = await call(admin, 'POST', `/admin/outreach/messages/${m.email.id}`, { action: 'send', text: 'Hi Prys,\n\nThank you for the call today.\n\nWarm regards,\nBadji' });
+  assert.equal(s.body.status, 'sent');
+  assert.equal(sent.length, before + 1);
+  assert.equal(sent.at(-1).to, 'prys@calltest.test');
+  assert.equal(sent.at(-1).subject, 'Thank you for today');
+  assert.match(sent.at(-1).html, /partner-summary/);
+  delete brain.afterMeeting;
+});
+
+test('after a call: a no-show moves them back to replied; without Claude or an email address Mundi still plans and says so; managers only log their own partners', async () => {
+  const id = Number(db.prepare("INSERT INTO partner_leads (name, kind, stage, meeting_at) VALUES ('No Show Agency', 'sending', 'meeting', '2020-01-01 09:30')").run().lastInsertRowid);
+  const r = await call(admin, 'POST', `/pipeline/leads/${id}/meetings`, { outcome: 'no_show' });
+  assert.equal(r.status, 201);
+  for (let i = 0; i < 50 && db.prepare('SELECT status FROM partner_meetings WHERE id = ?').get(r.body.id).status === 'planning'; i++) await new Promise((res) => setTimeout(res, 20));
+  const v = (await call(admin, 'GET', `/pipeline/leads/${id}/meetings`)).body.meetings[0];
+  assert.equal(v.status, 'planned');
+  assert.equal(v.email, null);
+  assert.match(v.plan.no_email, /no email address/);
+  assert.equal(db.prepare('SELECT stage FROM partner_leads WHERE id = ?').get(id).stage, 'replied');
+  // A call logged on a partner who was only contacted makes it a meeting on the dashboard.
+  const c = Number(db.prepare("INSERT INTO partner_leads (name, kind, stage) VALUES ('Contacted Agency', 'host', 'contacted')").run().lastInsertRowid);
+  await call(admin, 'POST', `/pipeline/leads/${c}/meetings`, { outcome: 'later', notes: 'Busy season, call again in February.' });
+  for (let i = 0; i < 50 && db.prepare("SELECT 1 FROM partner_meetings WHERE lead_id = ? AND status = 'planning'").get(c); i++) await new Promise((res) => setTimeout(res, 20));
+  assert.equal(db.prepare('SELECT stage FROM partner_leads WHERE id = ?').get(c).stage, 'meeting');
+  user('pm@test.io', 'partner_manager', 'Pat');
+  const pm = await login('pm@test.io');
+  assert.equal((await call(pm, 'POST', `/pipeline/leads/${c}/meetings`, { outcome: 'later', notes: 'x' })).status, 403);
+});

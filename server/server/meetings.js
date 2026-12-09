@@ -155,7 +155,7 @@ export function meetingIcs({ m, roomUrl, organizer, method = 'REQUEST', host = '
 
 export function ensureMeetingSchema(db) {
   db.exec(`
-CREATE TABLE IF NOT EXISTS partner_meetings (
+CREATE TABLE IF NOT EXISTS partner_calls (
   id INTEGER PRIMARY KEY,
   code TEXT NOT NULL UNIQUE,              -- the room: /meet/<code>
   manage TEXT NOT NULL UNIQUE,            -- the partner's own key to move or cancel it
@@ -169,8 +169,8 @@ CREATE TABLE IF NOT EXISTS partner_meetings (
   room_url TEXT, reminded_at TEXT, joined_at TEXT, host_joined_at TEXT, -- ISO times
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now')));
-CREATE INDEX IF NOT EXISTS partner_meetings_start ON partner_meetings(status, starts_at);
-CREATE INDEX IF NOT EXISTS partner_meetings_lead ON partner_meetings(lead_id);
+CREATE INDEX IF NOT EXISTS partner_calls_start ON partner_calls(status, starts_at);
+CREATE INDEX IF NOT EXISTS partner_calls_lead ON partner_calls(lead_id);
 `);
   // The partner's own booking link, for leads Mundi isn't writing to (the admin copies it from their page).
   if (!db.prepare('PRAGMA table_info(partner_leads)').all().some((c) => c.name === 'book_token')) {
@@ -209,7 +209,7 @@ export function mountMeetings(app, api, { db, wrap, requireRole, HttpError, str,
   };
 
   // ---------- free slots ----------
-  const booked = () => db.prepare("SELECT * FROM partner_meetings WHERE status = 'booked' AND starts_at >= ?").all(new Date(now().getTime() - 86400000).toISOString());
+  const booked = () => db.prepare("SELECT * FROM partner_calls WHERE status = 'booked' AND starts_at >= ?").all(new Date(now().getTime() - 86400000).toISOString());
   const slots = async ({ except = null } = {}) => {
     const t0 = now().getTime();
     const from = t0 + NOTICE_HOURS * 3600000; const to = t0 + HORIZON_DAYS * 86400000;
@@ -254,7 +254,7 @@ export function mountMeetings(app, api, { db, wrap, requireRole, HttpError, str,
   };
   const roomLink = (m) => `${publicBase()}/meet/${m.code}`;
   const manageLink = (m) => `${roomLink(m)}?m=${m.manage}`;
-  const getMeeting = (c) => db.prepare('SELECT * FROM partner_meetings WHERE code = ?').get(String(c || ''));
+  const getMeeting = (c) => db.prepare('SELECT * FROM partner_calls WHERE code = ?').get(String(c || ''));
 
   // ---------- emails ----------
   const mailbox = () => outreach.mailbox;
@@ -309,16 +309,16 @@ export function mountMeetings(app, api, { db, wrap, requireRole, HttpError, str,
   const create = async ({ startIso, name, email, org, topic, tz, who = {}, createdBy = null, notify = true }) => {
     const t = threadFor(who, { name, email });
     const leadId = who.lead?.id ?? t?.lead_id ?? null;
-    const r = db.prepare(`INSERT INTO partner_meetings (code, manage, lead_id, thread_id, name, email, org, topic, tz, starts_at, minutes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+    const r = db.prepare(`INSERT INTO partner_calls (code, manage, lead_id, thread_id, name, email, org, topic, tz, starts_at, minutes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(code(), code(18), leadId, t?.id ?? null, name || null, email || null, org || null, topic || null, tz, startIso, MEET_MINUTES, createdBy);
-    const m = db.prepare('SELECT * FROM partner_meetings WHERE id = ?').get(r.lastInsertRowid);
+    const m = db.prepare('SELECT * FROM partner_calls WHERE id = ?').get(r.lastInsertRowid);
     if (t) toPipeline(m);
     else outreach.event('booking', `${name || email} booked a call on PairMundo for ${label(new Date(startIso))} but isn't in the pipeline yet.`);
     if (notify) await confirm(m);
     return m;
   };
   const cancel = async (m, by = 'They') => {
-    db.prepare("UPDATE partner_meetings SET status = 'canceled', sequence = sequence + 1 WHERE id = ?").run(m.id);
+    db.prepare("UPDATE partner_calls SET status = 'canceled', sequence = sequence + 1 WHERE id = ?").run(m.id);
     const c = { ...m, status: 'canceled', sequence: m.sequence + 1 };
     if (c.thread_id) toPipeline(c, true);
     return c;
@@ -452,14 +452,14 @@ const c=$('cancel');if(c)c.onclick=async()=>{if(!confirm('Cancel this call?'))re
     let old = null;
     if (b.change) { old = getMeeting(b.change.code); if (!old || !same(old.manage, b.change.m) || old.status !== 'booked') throw bad('That call can no longer be moved. Book a new time instead.'); }
     if (!(await slots({ except: old?.id })).includes(start.toISOString())) throw new HttpError(409, 'That time was just taken. Please choose another.');
-    if (db.prepare("SELECT COUNT(*) n FROM partner_meetings WHERE lower(email) = ? AND created_at >= datetime('now', '-1 day')").get(email).n >= 5) throw new HttpError(429, 'You have booked several calls today. Reply to Badji\'s email if you need another.');
+    if (db.prepare("SELECT COUNT(*) n FROM partner_calls WHERE lower(email) = ? AND created_at >= datetime('now', '-1 day')").get(email).n >= 5) throw new HttpError(429, 'You have booked several calls today. Reply to Badji\'s email if you need another.');
     recent.push(Date.now());
     let m;
     if (old) {
       // A new time keeps the same room link: the old time leaves the pipeline, the new one comes in.
-      db.prepare('UPDATE partner_meetings SET starts_at = ?, tz = ?, name = ?, email = ?, org = COALESCE(?, org), topic = COALESCE(?, topic), sequence = sequence + 1, reminded_at = NULL WHERE id = ?')
+      db.prepare('UPDATE partner_calls SET starts_at = ?, tz = ?, name = ?, email = ?, org = COALESCE(?, org), topic = COALESCE(?, topic), sequence = sequence + 1, reminded_at = NULL WHERE id = ?')
         .run(start.toISOString(), tz, name, email, org || null, topic || null, old.id);
-      m = db.prepare('SELECT * FROM partner_meetings WHERE id = ?').get(old.id);
+      m = db.prepare('SELECT * FROM partner_calls WHERE id = ?').get(old.id);
       if (m.thread_id) { toPipeline(old, true); toPipeline(m); }
       await confirm(m, true);
     } else m = await create({ startIso: start.toISOString(), name, email, org: org || who.lead?.name || who.agency?.name, topic, tz, who });
@@ -484,10 +484,10 @@ const c=$('cancel');if(c)c.onclick=async()=>{if(!confirm('Cancel this call?'))re
     const stale = room && /\.daily\.co\//.test(room) && m.joined_at && Date.parse(m.joined_at) < t - 110 * 60000;
     if (!room || stale) {
       room = await video.createRoom();
-      db.prepare('UPDATE partner_meetings SET room_url = ?, joined_at = ? WHERE id = ?').run(room, new Date(t).toISOString(), m.id);
+      db.prepare('UPDATE partner_calls SET room_url = ?, joined_at = ? WHERE id = ?').run(room, new Date(t).toISOString(), m.id);
     }
     const name = str(req.body?.name, 60) || (host ? req.user.name || 'Badji' : m.name || 'Guest');
-    if (host) db.prepare('UPDATE partner_meetings SET host_joined_at = COALESCE(host_joined_at, ?) WHERE id = ?').run(new Date(t).toISOString(), m.id);
+    if (host) db.prepare('UPDATE partner_calls SET host_joined_at = COALESCE(host_joined_at, ?) WHERE id = ?').run(new Date(t).toISOString(), m.id);
     const url = await video.joinUrl(room, name);
     // Daily's rooms run inside the page; public Jitsi rooms only allow a few minutes embedded, so they open in a new tab.
     return { url, embed: /^https:\/\/[^/]+\.daily\.co\//.test(url) };
@@ -508,14 +508,14 @@ const c=$('cancel');if(c)c.onclick=async()=>{if(!confirm('Cancel this call?'))re
   const view = (m) => ({ id: m.id, code: m.code, room: roomLink(m), starts_at: m.starts_at, minutes: m.minutes, status: m.status, name: m.name, email: m.email, org: m.org, topic: m.topic,
     tz: m.tz, host_joined_at: m.host_joined_at, upcoming: m.status === 'booked' && Date.parse(m.starts_at) + (m.minutes + LATE_MIN) * 60000 > now().getTime() });
   const leadFor = (req) => { const l = db.prepare('SELECT * FROM partner_leads WHERE id = ?').get(Number(req.params.id)); if (!l) throw notFound(); return l; };
-  api.get('/pipeline/leads/:id/meetings', staff, wrap((req) => {
+  api.get('/pipeline/leads/:id/calls', staff, wrap((req) => {
     const l = leadFor(req);
     const t = db.prepare("SELECT token FROM outreach_threads WHERE lead_id = ? AND status NOT IN ('stopped', 'bounced') ORDER BY id DESC").get(l.id);
     return { in_app: inApp(), video: video.provider, book_link: t ? `${publicBase()}/meet/book/${t.token}` : bookLink(l),
-      meetings: db.prepare('SELECT * FROM partner_meetings WHERE lead_id = ? ORDER BY starts_at DESC LIMIT 20').all(l.id).map(view) };
+      meetings: db.prepare('SELECT * FROM partner_calls WHERE lead_id = ? ORDER BY starts_at DESC LIMIT 20').all(l.id).map(view) };
   }));
   // A call booked by the team: now (to send the link in a chat) or at a time agreed by email, with the invite sent to them.
-  api.post('/pipeline/leads/:id/meetings', staff, wrap(async (req, res) => {
+  api.post('/pipeline/leads/:id/calls', staff, wrap(async (req, res) => {
     const l = leadFor(req);
     const b = req.body || {};
     const at = b.at ? fromHomeStamp(b.at) : now();
@@ -525,7 +525,7 @@ const c=$('cancel');if(c)c.onclick=async()=>{if(!confirm('Cancel this call?'))re
     res.status(201);
     return view(m);
   }));
-  api.post('/pipeline/meetings/:code/cancel', staff, wrap(async (req) => {
+  api.post('/pipeline/calls/:code/cancel', staff, wrap(async (req) => {
     const m = getMeeting(req.params.code);
     if (!m) throw notFound();
     if (m.status !== 'canceled') {
@@ -568,12 +568,12 @@ const c=$('cancel');if(c)c.onclick=async()=>{if(!confirm('Cancel this call?'))re
   /** An hour before, the partner gets the link again (a call they forget is the most common way one is lost). */
   const tick = async () => {
     const t = now().getTime();
-    const due = db.prepare("SELECT * FROM partner_meetings WHERE status = 'booked' AND reminded_at IS NULL AND email IS NOT NULL AND starts_at > ? AND starts_at <= ?")
+    const due = db.prepare("SELECT * FROM partner_calls WHERE status = 'booked' AND reminded_at IS NULL AND email IS NOT NULL AND starts_at > ? AND starts_at <= ?")
       .all(new Date(t).toISOString(), new Date(t + REMIND_MIN * 60000).toISOString());
     for (const m of due) {
       // Only calls booked well before: a call booked for an hour from now needs no reminder.
-      if (Date.parse(`${m.created_at.replace(' ', 'T')}Z`) > Date.parse(m.starts_at) - 3 * 3600000) { db.prepare("UPDATE partner_meetings SET reminded_at = datetime('now') WHERE id = ?").run(m.id); continue; }
-      db.prepare("UPDATE partner_meetings SET reminded_at = datetime('now') WHERE id = ?").run(m.id);
+      if (Date.parse(`${m.created_at.replace(' ', 'T')}Z`) > Date.parse(m.starts_at) - 3 * 3600000) { db.prepare("UPDATE partner_calls SET reminded_at = datetime('now') WHERE id = ?").run(m.id); continue; }
+      db.prepare("UPDATE partner_calls SET reminded_at = datetime('now') WHERE id = ?").run(m.id);
       const tz = m.tz || HOME_TZ;
       const mail = letter({ subject: `Our call at ${label(new Date(m.starts_at), tz).split(', ')[1]} today`, base: publicBase(), mailbox: mailbox()?.address, partner: true, unsubscribeUrl: unsub(m),
         body: [greet(m), `A quick reminder: our call is at ${label(new Date(m.starts_at), tz).split(', ')[1]} (${tzName(tz)} time). Just open this link a couple of minutes before, in your browser: ${roomLink(m)}`, 'Talk soon,\nBadji'].join('\n\n'),

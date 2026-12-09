@@ -118,7 +118,7 @@ test('booking a free time moves the partner to Meeting, emails both sides an inv
 });
 
 test('the room opens 15 minutes before, runs in the page, and the host gets in any time', async () => {
-  const m = db.prepare("SELECT * FROM partner_meetings WHERE email = 'ana@sol.test'").get();
+  const m = db.prepare("SELECT * FROM partner_calls WHERE email = 'ana@sol.test'").get();
   const page = await (await fetch(`${base}/meet/${m.code}`)).text();
   assert.match(page, /Your call with Badji/);
   assert.equal((await call(null, 'POST', `/meet/${m.code}/join`, { name: 'Ana' })).status, 425);
@@ -134,14 +134,14 @@ test('the room opens 15 minutes before, runs in the page, and the host gets in a
   assert.match(guest.body.url, /r2\?t=Ana/, 'a fresh room: the one from the day before has expired');
   const host = await call(admin, 'POST', `/meet/${m.code}/join`, {});
   assert.match(host.body.url, /r2\?t=Badji/, 'both in the same room');
-  const calls = await call(admin, 'GET', `/pipeline/leads/${m.lead_id}/meetings`);
+  const calls = await call(admin, 'GET', `/pipeline/leads/${m.lead_id}/calls`);
   assert.equal(calls.body.meetings[0].upcoming, true);
   assert.match(calls.body.book_link, /\/meet\/book\/tok/);
   clock = new Date('2026-12-09T08:00:00Z');
 });
 
 test('a partner moves the call with their link, then cancels it, and the pipeline follows', async () => {
-  const m = db.prepare("SELECT * FROM partner_meetings WHERE email = 'ana@sol.test'").get();
+  const m = db.prepare("SELECT * FROM partner_calls WHERE email = 'ana@sol.test'").get();
   const bad = await call(null, 'POST', `/meet/${m.code}/cancel`, { m: 'wrong' });
   assert.equal(bad.status, 403);
   const page = await (await fetch(`${base}/meet/${m.code}?m=${m.manage}`)).text();

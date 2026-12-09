@@ -121,6 +121,16 @@ const CONTACT_SCHEMA = schema({
   other_channels: { type: 'array', items: schema({ type: { type: 'string', enum: ['phone', 'whatsapp', 'linkedin', 'facebook', 'instagram', 'other'] }, value: s }) },
   notes: s,
 });
+/** How a call with a partner went, as Badji logs it in Partnerships. */
+export const MEETING_OUTCOMES = { great: 'Went great, ready to go ahead', interested: 'Interested, needs more information', later: 'Not now, follow up later', no: 'Said no', no_show: "Didn't happen (no-show or postponed)" };
+const MEETING_SCHEMA = schema({
+  summary: s, pain_point: s,
+  stage: { type: 'string', enum: ['', 'meeting', 'agreement', 'declined'] },
+  next_action: s, next_action_on: s,
+  tasks: { type: 'array', items: s },
+  email: schema({ subject: s, text: s, image: IMAGE }),
+  onepager: ONEPAGER,
+});
 const SCOUT_SCHEMA = schema({ leads: { type: 'array', items: schema({ name: s, website: s, email: s, country: s, kind: { type: 'string', enum: ['sending', 'host', 'sponsor', 'relocation', 'employer', 'school', 'other'] }, lang: s, why: s }) } });
 
 /** Returns the brain: Claude when ANTHROPIC_API_KEY is set (or a client is given), otherwise the rule-based fallback. */
@@ -189,6 +199,26 @@ ${history ? `Earlier emails with them, oldest first (don't repeat yourself):
 ${history}` : ''}
 Pick the picture that helps most.` });
     },
+    async afterMeeting({ lead, outcome, notes, heldOn, today, history, earlier, calendar }) {
+      return ask({ system: sys(calendar, `You also plan what happens after Badji's calls with partners. Badji wrote quick notes right after the call: trust them over anything else, and never add a promise, price or term he didn't write down or that isn't in the facts. Anything only Badji can do (send or sign a contract, agree a different price, introductions he promised, anything outside the facts) goes in "tasks", short and concrete, never in the email as done.`),
+        format: MEETING_SCHEMA, effort: 'high', maxTokens: 12000, user: `Badji just logged a call. Plan the next steps and write the email that follows the call.
+Today is ${today}. The call was on ${heldOn}.
+Organisation: ${lead.name}${lead.country ? ` (${lead.country})` : ''}. Type: ${lead.kind}. Language to write in: ${lead.lang || 'en'}. Contact: ${lead.contact_name || 'unknown'}. Stage before the call: ${lead.stage}.
+What we knew before: ${(lead.notes || 'nothing more').slice(-2500)}
+Objection or pain point so far: ${lead.objection || 'none'}
+${earlier ? `Earlier calls:\n${earlier}\n` : ''}How it went: ${MEETING_OUTCOMES[outcome] || outcome}
+Badji's notes: ${notes || '(none)'}
+${history ? `Emails with them so far, oldest first:\n${history}` : 'No emails with them in the outreach mailbox yet.'}
+
+Fill in:
+- summary: one line for the dashboard, in English: what happened and where it stands.
+- pain_point: what they really need or worry about, in English, from the notes ("" if nothing new).
+- stage: "agreement" if they agreed to go ahead (the partner agreement is the next step), "declined" only if they said no, "meeting" if another call was agreed, otherwise "".
+- next_action: the one next step for the dashboard, in English, specific (who does what), under 200 characters. next_action_on: when it is due, YYYY-MM-DD, never before today: the date they asked for if they gave one, otherwise soon (1 to 3 days after a good call, about 6 weeks for "not now").
+- tasks: what only Badji has to do himself, each one short (can be empty).
+- email: the email to send them now, in their language, following STYLE. Went great or interested: thank them, recap in two or three lines what you agreed in their words, answer anything left open from the notes using only the facts, and give the one clear next step with its date. If they need information, say you made them a one-page overview (linked under the email) and fill "onepager". Not now: thank them, confirm when you'll be back in touch, and offer one small thing until then (the one-pager, the free upload, a short trial). Said no: never accept the first no outright: thank them, acknowledge their reason, then answer their pain point with ONE reframe, tailored terms from the facts or a smaller first step, and leave the door open. Didn't happen: a short, warm note that you missed each other, with the booking link to pick a new time. Subject: short and specific (it starts a new email when there is no thread yet). image: the picture that best supports the email.
+- onepager: English, tailored to their needs from the call (headline, a 1 to 2 sentence intro, 3 to 4 points each answering one of their needs, the terms that apply to them, the next step). Leave headline "" when they don't need one (said no for good, or didn't happen).` });
+    },
     async findContact({ lead, bounced, tried }) {
       return ask({ system: `You research how to reach an au pair agency or partner organisation by email, for PairMundo's partnerships team. Only report email addresses you actually saw published during this search (on their own website, in an association or business directory, or on their own social profile), each with the page you saw it on. Never guess or construct an address. Prefer an address of a person who handles partnerships, the owner or the manager, then a general business address.`,
         format: CONTACT_SCHEMA, effort: 'medium', maxTokens: 16000, tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 15 }],
@@ -222,6 +252,26 @@ export const fallbackBrain = {
   },
   async nudge() { return null; }, // outreach.js then uses the free upload offer email
   async checkin() { return null; }, // outreach.js then uses its plain check-in
+  // Without Claude: a plain after-call email in English and a sensible next step, for Badji to adjust before it goes.
+  async afterMeeting({ lead, outcome, today, calendar }) {
+    const plus = (n) => new Date(Date.parse(today) + n * 86400000).toISOString().slice(0, 10);
+    const hi = lead.contact_name ? `Hi ${String(lead.contact_name).split(' ')[0]},` : `Hi ${lead.name} team,`;
+    const p = {
+      great: ['agreement', 'Send the partner agreement and agree the start date.', plus(1), ['Send the partner agreement.'], 'Thank you for today',
+        `${hi}\n\nThank you for your time today, it was a real pleasure. As agreed, the next step is the partner agreement, which I'll send you shortly, and then we can get your first profiles live.\n\nIf anything comes up in the meantime, just reply here.\n\nWarm regards,\nBadji`],
+      interested: ['', 'Send the information they asked for and answer their questions.', plus(2), ['Check the email covers what they asked for.'], 'Thank you for today',
+        `${hi}\n\nThank you for your time today. As promised, I put together the key points for your agency in a one-page overview, linked under this email.\n\nAny question at all, just reply here and I'll answer.\n\nWarm regards,\nBadji`],
+      later: ['', 'Check back in as agreed on the call.', plus(42), [], 'Thank you for today',
+        `${hi}\n\nThank you for your time today. I understand the timing isn't right yet, so I'll get back to you as we agreed. Until then, if it helps, we can set up a few profiles for you for free, so you can see how it works without any effort on your side.\n\nWarm regards,\nBadji`],
+      no: ['declined', 'Come back with a smaller first step that answers their concern.', plus(30), [], 'Thank you for today',
+        `${hi}\n\nThank you for your time today and for being open about it. I understand. If it helps, we could start very small, with just five profiles and no commitment, so you can judge it on real results.\n\nEither way, the door is always open.\n\nWarm regards,\nBadji`],
+      no_show: ['', 'Wait for them to pick a new time; chase once if they don\'t.', plus(3), [], 'Sorry we missed each other',
+        `${hi}\n\nIt looks like we missed each other for our call. No problem at all: you can pick a new time that suits you here: ${calendar}\n\nWarm regards,\nBadji`],
+    }[outcome] || ['', 'Follow up on the call.', plus(2), [], 'Thank you for today', `${hi}\n\nThank you for your time today.\n\nWarm regards,\nBadji`];
+    return { summary: `Call logged: ${MEETING_OUTCOMES[outcome] || outcome}.`, pain_point: '', stage: p[0], next_action: p[1], next_action_on: p[2], tasks: p[3],
+      email: { subject: p[4], text: p[5], image: 'swipe-match-chat.jpg' },
+      onepager: ['interested', 'later'].includes(outcome) ? templateOnepager({ name: lead.name, kind: lead.kind }) : { headline: '', intro: '', points: [], terms: [], next_step: '' } };
+  },
   async findContact() { return null; }, // without web search, outreach.js only tries common addresses on their own domain
   async scout() { return { leads: [] }; },
 };
