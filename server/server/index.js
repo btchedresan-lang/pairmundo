@@ -53,8 +53,11 @@ const contacts = () => {
 };
 setTimeout(contacts, 60 * 1000).unref();
 setInterval(contacts, 60 * 60 * 1000).unref();
-// Messages and the launch email the admin scheduled ahead of time: check every minute.
-setInterval(() => { app.runScheduled().catch((e) => console.error('Scheduled sends failed:', e.message)); }, 60 * 1000).unref();
+// Messages and the launch email the admin scheduled ahead of time, and reminders for partner calls an hour before: check every minute.
+setInterval(() => {
+  app.runScheduled().catch((e) => console.error('Scheduled sends failed:', e.message));
+  app.runMeetings().catch((e) => console.error('Call reminders failed:', e.message));
+}, 60 * 1000).unref();
 // The outreach agent: reads replies, plans and sends, a run every 2 minutes (outreach.js).
 setInterval(() => { app.runOutreach().catch((e) => console.error('Outreach agent failed:', e.message)); }, 2 * 60 * 1000).unref();
 // The social agent: plans and publishes posts on the Facebook Page and Instagram and answers comments, a run every 2 minutes (social-agent.js).

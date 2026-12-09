@@ -3330,6 +3330,7 @@ async function adminOutreach(head, part) {
   const held = s.waiting.filter((m) => m.status === 'held'); const drafts = s.waiting.filter((m) => m.status !== 'held');
   const h = s.health;
   const sub = OUT_TABS.some(([k]) => k === part) ? part : 'today';
+  const meet = sub === 'settings' ? await api('/admin/meet').catch(() => null) : null;
   const count = { today: s.waiting.length, agencies: h ? h.rows.filter((r) => r.issues.length).length : 0, contacts: s.suppression.length };
   const tabs = `<nav class="subtabs" aria-label="${esc(s.name)}">${OUT_TABS.map(([k, label]) => `<a href="#/admin/outreach${k === 'today' ? '' : `/${k}`}" class="${k === sub ? 'active' : ''}">${label}${count[k] ? ` <span class="badge">${count[k]}</span>` : ''}</a>`).join('')}</nav>`;
   const status = `<section class="admin-section"><div class="card"><div class="spread"><h2 style="margin:0">${s.mode === 'paused' ? '⏸️' : s.mode === 'auto' ? '🟢' : '🟡'} ${esc(s.name)} ${OUT_MODE[s.mode]}</h2>
@@ -3367,9 +3368,20 @@ async function adminOutreach(head, part) {
         It writes on weekdays, 9:00 to 16:30 in each agency's own time, at least 4 minutes apart. Follow-ups go on day 4 and day 10, then it stops. It scouts and checks partner agencies every Monday and emails you a summary after 17:00.</p>
       <form id="outSettings" class="form-grid">
         <div class="field"><label>New emails a day after warm-up (max ${s.max_cap})</label><input name="daily_cap" type="number" min="1" max="${s.max_cap}" value="${s.daily_cap}"></div>
-        <div class="field"><label>Your booking link</label><input name="calendar_url" value="${esc(s.calendar_url)}"></div>
+        <div class="field"><label>Google booking link (only used if calls in PairMundo are off)</label><input name="calendar_url" value="${esc(s.calendar_url)}"></div>
         <div class="field"><label>Where escalations and the daily summary go</label><input name="notify_email" type="email" value="${esc(s.notify_email)}"></div>
         <div class="field"><label>&nbsp;</label><button class="btn sm">Save settings</button></div></form></div>
+    ${meet ? `<form class="card" id="meetSettings"><h2>📹 Calls with partners</h2>
+      <p class="small">Partners book from your free times on PairMundo's own booking page and meet you in PairMundo's meeting room, in the browser. Each booking moves the partner to Meeting right away and sends both of you a calendar invite. ${esc(s.name)}'s emails link each partner's own booking page.</p>
+      <label class="check"><input type="checkbox" name="in_app" ${meet.in_app ? 'checked' : ''}> Hold calls in PairMundo (off: ${esc(s.name)} sends your Google booking link instead)</label>
+      <div class="field"><label>Days you take calls</label><div class="row" style="gap:10px">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => `<label class="check"><input type="checkbox" name="day" value="${i}" ${meet.hours.days.includes(i) ? 'checked' : ''}> ${d}</label>`).join('')}</div></div>
+      <div class="form-grid"><div class="field"><label>From (Stockholm time)</label><input name="from" type="time" value="${esc(meet.hours.from)}"></div><div class="field"><label>Until</label><input name="to" type="time" value="${esc(meet.hours.to)}"></div></div>
+      <div class="field"><label>Your Google Calendar's secret address in iCal format, so partners can't book over your other events ${meet.busy_ics ? '(saved ✓, paste a new one to change it)' : ''}</label>
+        <input name="busy_ics" placeholder="${meet.busy_ics ? 'Saved' : 'https://calendar.google.com/calendar/ical/…/private-…/basic.ics'}">
+        <p class="muted small">Google Calendar → Settings → your calendar → Integrate calendar → Secret address in iCal format.${meet.busy_error ? ` <strong>It could not be read last time: ${esc(meet.busy_error)}</strong>` : ''}</p></div>
+      <p class="small">General booking link: <a href="${esc(meet.book_link)}" target="_blank">${esc(meet.book_link)}</a>${meet.next_free.length ? ` · next free: ${meet.next_free.map((x) => whenAt(x)).join(', ')}` : ' · no free times in the next 3 weeks'}</p>
+      ${meet.video === 'daily' ? '<p class="muted small">Video: private Daily rooms inside the page.</p>' : '<p class="muted small"><strong>Video:</strong> calls open in a Jitsi tab for now. Add DAILY_API_KEY on Render (free at daily.co) and they run inside the PairMundo page.</p>'}
+      <button class="btn sm">Save call settings</button></form>` : ''}
     <div class="card"><h2>Run by hand</h2><p class="muted small">Not needed day to day: it runs every two minutes on its own.</p>
       <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost sm" data-job="test">Test mailbox</button><button class="btn ghost sm" data-job="tick">Run now</button>
         <button class="btn ghost sm" data-job="digest">Send me the summary now</button></div></div></section>`;
@@ -3379,6 +3391,13 @@ async function adminOutreach(head, part) {
   document.querySelectorAll('[data-unretire]').forEach((b) => { b.onclick = () => act(() => api('/admin/social/settings', { method: 'POST', body: { unretire: b.dataset.unretire } }), 'Nova can use it again.'); });
   document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => act(() => api('/admin/outreach/settings', { method: 'POST', body: { mode: b.dataset.mode } }), 'Saved.'); });
   const outSettings = document.getElementById('outSettings');
+  const meetForm = document.getElementById('meetSettings');
+  if (meetForm) meetForm.onsubmit = (e) => {
+    e.preventDefault(); const f = e.target;
+    const body = { in_app: f.in_app.checked, days: [...f.querySelectorAll('[name="day"]:checked')].map((x) => Number(x.value)), from: f.from.value, to: f.to.value };
+    if (f.busy_ics.value.trim()) body.busy_ics = f.busy_ics.value.trim();
+    act(() => api('/admin/meet', { method: 'POST', body }), 'Saved.');
+  };
   if (outSettings) outSettings.onsubmit = (e) => { e.preventDefault(); const f = formData(e.target); act(() => api('/admin/outreach/settings', { method: 'POST', body: { ...f, daily_cap: Number(f.daily_cap) } }), 'Saved.'); };
   document.querySelectorAll('[data-job]').forEach((b) => { b.onclick = () => act(() => (b.dataset.job === 'test' ? api('/admin/outreach/test', { method: 'POST' }) : api('/admin/outreach/run', { method: 'POST', body: { job: b.dataset.job } })),
     (r) => (b.dataset.job === 'test' ? `Connected. A test email went to ${r.to}.${r.resumed ? ` ${s.name} is running again and retries the emails that failed.` : ''}` : b.dataset.job === 'scout' ? `Scouted ${r.region}: ${r.added.length} new.` : 'Done.')); });
@@ -4326,7 +4345,7 @@ function leadFieldsHtml(l, p) {
 }
 
 async function pipelineLead(head, id) {
-  const [l, p] = await Promise.all([api(`/pipeline/leads/${id}`), api('/pipeline?stage=active')]);
+  const [l, p, calls] = await Promise.all([api(`/pipeline/leads/${id}`), api('/pipeline?stage=active'), api(`/pipeline/leads/${id}/calls`).catch(() => null)]);
   const admin = me.user.role === 'admin';
   const locked = !admin && ['signed', 'active'].includes(l.stage);
   const stageOpts = Object.fromEntries(Object.entries(STAGE_LABEL).filter(([k]) => admin || k === l.stage || !['signed', 'active'].includes(k)));
@@ -4358,6 +4377,7 @@ async function pipelineLead(head, id) {
         <div class="field"><label>Their referral offer (host agencies and sponsors)</label><select name="offer_id">${opts(Object.fromEntries(p.offers.map((o) => [o.id, o.name])), l.offer_id, '—')}</select></div></div>
       <div class="field"><label>Notes</label><textarea name="notes" rows="3">${esc(l.notes)}</textarea></div>
       <button class="btn sm">Save</button></form>
+    ${calls ? callsCard(calls) : ''}
     <div class="card"><h3>Their code</h3>${pr.code ? `<div class="row" style="align-items:flex-start;gap:16px">
         <img src="/api/pipeline/leads/${l.id}/qr.svg" alt="QR code for ${esc(pr.code)}" style="width:140px;height:140px;border:1px solid var(--line, #e5e5e5);border-radius:8px">
         <div style="flex:1;min-width:220px"><p>Code <code>${esc(pr.code)}</code>${pr.gift_days ? ` gives their families ${pr.gift_days} free days of the Family Pass` : ''}. Families who join with it count for this partner's owner.</p>
@@ -4374,6 +4394,7 @@ async function pipelineLead(head, id) {
     <details class="card"><summary><strong>Contact details</strong></summary><form id="leadEdit" style="margin-top:12px">${leadFieldsHtml(l, p)}<button class="btn sm">Save</button>
       ${admin ? '<button type="button" class="btn ghost sm" id="leadDel">Delete</button>' : ''}</form></details>`);
   const save = async (body, msg = 'Saved') => { try { await api(`/pipeline/leads/${l.id}`, { method: 'PUT', body }); toast(msg); route(); } catch (err) { toast(err.message); } };
+  if (calls) callsWire(l, calls);
   document.getElementById('nextForm').onsubmit = (e) => { e.preventDefault(); save(formData(e.target)); };
   document.getElementById('stageForm').onsubmit = (e) => { e.preventDefault(); save({ stage: e.target.stage.value }, 'Moved'); };
   document.getElementById('dealForm').onsubmit = (e) => { e.preventDefault(); save({ ...formData(e.target), onboarding_done: e.target.onboarding_done.checked }); };
@@ -4398,6 +4419,47 @@ async function pipelineLead(head, id) {
   if (del) del.onclick = async () => {
     if (!confirm(`Delete ${l.name} and its history?`)) return;
     try { await api(`/pipeline/leads/${l.id}`, { method: 'DELETE' }); toast('Deleted'); go('#/pipeline/leads'); } catch (err) { toast(err.message); }
+  };
+}
+
+// Calls with a partner, held in PairMundo's own meeting room (server/meetings.js).
+function callsCard(c) {
+  const up = c.meetings.filter((m) => m.upcoming);
+  const past = c.meetings.filter((m) => !m.upcoming).slice(0, 5);
+  const when = (m) => new Date(m.starts_at).toLocaleString(LANG, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return `<div class="card" id="callsCard"><h3>📹 Calls on PairMundo</h3>
+    ${up.length ? up.map((m) => `<div class="row" style="justify-content:space-between;border:1px solid var(--line, #e5e5e5);border-radius:10px;padding:10px 12px;margin:6px 0">
+        <div><strong>${esc(when(m))}</strong> · ${m.minutes} min<div class="muted small">${esc(m.name || '')}${m.email ? ` · ${esc(m.email)}` : ''}${m.topic ? ` · “${esc(m.topic)}”` : ''}</div></div>
+        <div class="row" style="gap:6px"><a class="btn sm" href="${esc(m.room)}" target="_blank" rel="noopener">Join the call</a>
+          <button type="button" class="btn ghost sm" data-copy="${esc(m.room)}">Copy room link</button><button type="button" class="btn ghost sm" data-cancel-call="${esc(m.code)}">Cancel</button></div></div>`).join('')
+      : '<p class="muted small">No call booked yet.</p>'}
+    <p class="small" style="margin-top:10px">Their booking link: they pick a time from your free slots, and the call lands here and in the pipeline by itself.</p>
+    <div class="row"><input readonly value="${esc(c.book_link)}" onclick="this.select()" style="flex:1;min-width:220px"><button type="button" class="btn ghost sm" data-copy="${esc(c.book_link)}">Copy</button></div>
+    <form id="callAt" class="row" style="margin-top:10px"><button type="button" class="btn ghost sm" id="callNow">Start a call now</button><span class="muted small">or agreed a time by email?</span>
+      <input name="at" type="datetime-local" required style="width:auto"><button class="btn ghost sm">Book it and send them the invite</button></form>
+    ${c.video === 'daily' ? '' : '<p class="muted small">Calls open in a Jitsi tab for now. Add DAILY_API_KEY on Render and they run inside the PairMundo page.</p>'}
+    ${past.length ? `<details><summary class="small">Earlier calls</summary><ul class="small">${past.map((m) => `<li>${esc(when(m))}: ${m.status === 'canceled' ? 'canceled' : m.host_joined_at ? 'held' : 'not joined'}</li>`).join('')}</ul></details>` : ''}</div>`;
+}
+function callsWire(l, c) {
+  const card = document.getElementById('callsCard');
+  if (!card) return;
+  card.querySelectorAll('[data-copy]').forEach((b) => { b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copy); toast('Link copied'); } catch { toast(b.dataset.copy); } }; });
+  card.querySelectorAll('[data-cancel-call]').forEach((b) => { b.onclick = async () => {
+    if (!confirm('Cancel this call? They get an email saying so.')) return;
+    try { await api(`/pipeline/calls/${b.dataset.cancelCall}/cancel`, { method: 'POST' }); toast('Canceled'); route(); } catch (err) { toast(err.message); }
+  }; });
+  document.getElementById('callNow').onclick = async () => {
+    try {
+      const m = await api(`/pipeline/leads/${l.id}/calls`, { method: 'POST', body: {} });
+      try { await navigator.clipboard.writeText(m.room); } catch { /* shown below */ }
+      window.open(m.room, '_blank', 'noopener');
+      toast(`Room open. Send them this link (copied): ${m.room}`);
+      route();
+    } catch (err) { toast(err.message); }
+  };
+  document.getElementById('callAt').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api(`/pipeline/leads/${l.id}/calls`, { method: 'POST', body: { at: e.target.at.value } }); toast(l.email ? 'Booked. They have the invite.' : 'Booked. Add their email to send the invite.'); route(); } catch (err) { toast(err.message); }
   };
 }
 

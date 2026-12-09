@@ -204,6 +204,12 @@ Matched families and au pairs can start a video call from their chat. It works w
 
 For private rooms with no sign-in, create a free account at [daily.co](https://dashboard.daily.co), copy the API key from **Developers**, and add it on Render as `DAILY_API_KEY`. Each call then gets its own private Daily room that closes after two hours, and only the two people in the chat can get in. With Daily, calls in the phone app open on the app's own call screen instead of the browser. To use your own Jitsi server instead, set `JITSI_DOMAIN`.
 
+### Calls with agencies and partners
+
+Partners book and hold calls with Badji on PairMundo instead of Google Meet (`server/meetings.js`). Mundi's emails link each partner's own booking page (`/meet/book/<token>`), which shows Badji's free 15-minute slots in the partner's time zone. A booking moves the partner to Meeting straight away and sends both sides a calendar invite with the room link (`/meet/<code>`); the partner gets a reminder an hour before and can move or cancel from their email. In Admin > Partnerships, a partner's page has **Join the call**, their booking link, and **Start a call now**.
+
+Set up in Admin > Outreach agent > Settings > **Calls with partners**: the days and hours you take calls (Stockholm time) and, so partners can't book over your other events, your Google Calendar's **secret address in iCal format** (Google Calendar > Settings > your calendar > Integrate calendar). `MEET_BUSY_ICS_URL` on Render works too. With `DAILY_API_KEY` set the call runs inside the PairMundo page; without it, it opens a Jitsi room in a new tab (meet.jit.si only allows a few minutes when embedded). Untick **Hold calls in PairMundo** to go back to the Google booking link.
+
 ## Sign in with Apple and Google
 
 **Apple** works with no server setup: the server accepts Apple sign-ins for the app's bundle ID (`com.pairmundo.app`). The app build turns on the "Sign In with Apple" capability itself (`usesAppleSignIn` in `mobile/app.config.js`), so it only needs a new build. If the bundle ID ever changes, set `APPLE_AUDIENCES` on Render to the new one.

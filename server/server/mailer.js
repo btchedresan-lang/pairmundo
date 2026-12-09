@@ -13,15 +13,15 @@ export function createMailer() {
   const from = process.env.MAIL_FROM;
   if (!key || !from) {
     return async ({ to, subject, text, attachments, replyTo }) => {
-      console.log(`\n--- Email to ${to}${replyTo ? ` (replies to ${replyTo})` : ''} (not sent: set RESEND_API_KEY and MAIL_FROM to send real email) ---\n${subject}\n\n${text}\n${(attachments || []).map((a) => `[attached: ${basename(a.path)}]\n`).join('')}---\n`);
+      console.log(`\n--- Email to ${to}${replyTo ? ` (replies to ${replyTo})` : ''} (not sent: set RESEND_API_KEY and MAIL_FROM to send real email) ---\n${subject}\n\n${text}\n${(attachments || []).map((a) => `[attached: ${a.filename || basename(a.path)}]\n`).join('')}---\n`);
     };
   }
-  // attachments: [{ path }], files on this server, sent as base64.
+  // attachments: [{ path }], files on this server, or [{ filename, content }] made on the fly (text); sent as base64.
   // html, when given, is the designed version; text stays as the plain version for mail apps that don't show HTML.
   // replyTo sends answers to a person's own inbox; fromName shows a person's name in front of MAIL_FROM's address.
   const address = from.match(/<([^>]+)>/)?.[1] || from;
   return async ({ to, subject, text, html, attachments, replyTo, fromName }) => {
-    const files = (attachments || []).map((a) => ({ filename: a.filename || basename(a.path), content: readFileSync(a.path).toString('base64') }));
+    const files = (attachments || []).map((a) => ({ filename: a.filename || basename(a.path), content: (a.content != null ? Buffer.from(a.content) : readFileSync(a.path)).toString('base64') }));
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },

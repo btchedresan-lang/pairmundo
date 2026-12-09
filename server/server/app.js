@@ -10,6 +10,7 @@ import { buildAgreement, buildHostLetter, cleanTerms, defaultTerms, REQUIRED_TER
 import { DEMO_LOGINS, isDemoEmail } from './demo.js';
 import { createMailer, withMedia, welcomeEmail, agencyFamilyInviteEmail, agencyUpdateEmail, agencyUploadOfferEmail, agencyLeadEmail, agencyNetworkInviteEmail, ambassadorInviteEmail, codeEmail, launchEmail, accountInviteEmail, profileInviteEmail, referenceEmail, teamInviteEmail, waitlistEmail } from './mailer.js';
 import { mountPipeline } from './pipeline.js';
+import { mountMeetings } from './meetings.js';
 import { mountOutreach } from './outreach.js';
 import { createGmailMailbox } from './outreach-mail.js';
 import { createBrain } from './outreach-brain.js';
@@ -130,7 +131,7 @@ export function seedPrograms(db) {
   }
 }
 
-export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo, outreachMailbox = createGmailMailbox(), outreachBrain = createBrain(), outreachResolveMx, socialMeta = createMeta(), socialBrain = createSocialBrain(), socialStock = createStock(), socialAds = createAds(), now } = {}) {
+export function createApp(db, { mailer = createMailer(), pusher = createPusher(), storage, identity = createIdentity(), checkout = createCheckout(), revenuecat = createRevenueCat(), backups = createBackups(db), moderator = createModerator(), video = createVideo(), payouts = createPayouts(), billing = createBilling(), social = createSocial(), geo, outreachMailbox = createGmailMailbox(), outreachBrain = createBrain(), outreachResolveMx, socialMeta = createMeta(), socialBrain = createSocialBrain(), socialStock = createStock(), socialAds = createAds(), meetingsFetch, now } = {}) {
   const UPLOAD_DIR = process.env.UPLOAD_DIR || 'data/uploads';
   // Demo accounts' addresses don't exist, so nothing is sent to them.
   const sendMail = mailer;
@@ -3405,6 +3406,10 @@ PairMundo`, false)).catch((e) => console.error('Suspension email failed:', e.mes
     ...(now ? { now } : {}), ...(outreachResolveMx ? { resolveMx: outreachResolveMx } : {}), settleWaitingAccounts: () => partners.settleAllSuggested(), agencyStats: (a) => agencyStats(a), pendingLogins: () => partners.pendingLogins() });
   app.runOutreach = outreach.tick;
   app.outreach = outreach;
+  // Calls with partners, booked and held in PairMundo instead of Google Meet (meetings.js).
+  const meetings = mountMeetings(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, video, outreach, ...(now ? { now } : {}), ...(meetingsFetch ? { fetchImpl: meetingsFetch } : {}) });
+  app.runMeetings = meetings.tick;
+  app.meetings = meetings;
   // The social agent: posts on PairMundo's Facebook Page and Instagram and answers their comments (social-agent.js).
   const socialAgent = mountSocial(app, api, { db, wrap, requireRole, HttpError, str, normEmail, mailer, publicBase, meta: socialMeta, brain: socialBrain, ...(now ? { now } : {}),
     stock: socialStock, ads: socialAds, saveMedia: (name, buf) => storage.save(name, buf, /\.mp4$/.test(name) ? 'video/mp4' : 'image/jpeg'),

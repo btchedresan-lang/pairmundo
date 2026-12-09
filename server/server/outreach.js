@@ -161,7 +161,11 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
   const get = (k, def = null) => db.prepare('SELECT value FROM outreach_settings WHERE key = ?').get(k)?.value ?? def;
   const set = (k, v) => db.prepare('INSERT INTO outreach_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v == null ? null : String(v));
   const event = (kind, body) => db.prepare('INSERT INTO outreach_events (kind, body) VALUES (?, ?)').run(kind, body);
-  const calendar = () => get('calendar_url') || process.env.OUTREACH_CALENDAR_URL || 'https://calendar.app.google/A8wMGhvvt2y76HXQ8';
+  /** The Google booking page, used only when calls in PairMundo are switched off. */
+  const googleCalendar = () => get('calendar_url') || process.env.OUTREACH_CALENDAR_URL || 'https://calendar.app.google/A8wMGhvvt2y76HXQ8';
+  /** Where a partner books a call: PairMundo's own booking page, with the conversation's token so the booking lands on the
+   *  right partner at once (meetings.js), or Google's page when calls in PairMundo are switched off. */
+  const calendar = (t = null) => (get('meet_in_app') !== '0' ? `${publicBase()}/meet/book${t?.token ? `/${t.token}` : ''}` : googleCalendar());
   const notifyTo = () => get('notify_email') || process.env.OUTREACH_NOTIFY_EMAIL || process.env.PARTNERS_REPLY_TO || 'badji@pairmundo.com';
   const mode = () => get('mode', 'approval'); // approval | auto | paused
   /** Today's cap: ramps up from the day the mailbox started sending. */
@@ -387,6 +391,9 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     }
     return { canceled, name, email, guests, at, label };
   };
+  /** A partner's conversation with Mundi, started (without any email going out) when there is none yet. */
+  const threadForLead = (lead, email = null) => db.prepare('SELECT * FROM outreach_threads WHERE lead_id = ? ORDER BY id DESC').get(lead.id)
+    || ((lead.email || email) ? newThread({ leadId: lead.id, ambassadorId: lead.ambassador_id ?? null, email: lead.email || email, purpose: lead.ambassador_id ? 'manage' : 'prospect' }) : null);
   /** The prospect a booking is for: by the booker's email, a colleague's work domain, or the booker's name in what we know about them. */
   const bookingThread = (b) => {
     for (const e of [b.email, ...b.guests].filter(Boolean)) {
@@ -401,8 +408,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       }
     }
     // Not in Mundi's conversations: any partner in the pipeline, including agencies onboarded another way.
-    const viaLead = (lead) => db.prepare('SELECT * FROM outreach_threads WHERE lead_id = ? ORDER BY id DESC').get(lead.id)
-      || newThread({ leadId: lead.id, ambassadorId: lead.ambassador_id ?? null, email: lead.email || b.email || b.guests[0], purpose: lead.ambassador_id ? 'manage' : 'prospect' });
+    const viaLead = (lead) => threadForLead(lead, b.email || b.guests[0]);
     for (const e of [b.email, ...b.guests].filter(Boolean)) {
       const dom = domainOf(e); const work = dom && !FREEMAIL.has(dom);
       const amb = db.prepare(`SELECT a.id FROM ambassadors a LEFT JOIN users u ON u.id = a.user_id WHERE a.kind = 'agency'
@@ -486,6 +492,10 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     const record = (t, kind, extra = {}) => Number(db.prepare(`INSERT INTO outreach_messages (thread_id, direction, kind, status, email, subject, text, message_id, category, summary)
       VALUES (?, 'in', ?, 'received', ?, ?, ?, ?, ?, ?)`).run(t?.id ?? null, kind, m.from, m.subject, m.text.slice(0, 20000), m.messageId, extra.category ?? null, extra.summary ?? null).lastInsertRowid);
     if (isBooking(m)) { await handleBooking(m, record); return; }
+    // Calendar answers to the invite for a call booked in PairMundo: the booking already moved the pipeline.
+    if (/^(?:accepted|declined|tentative(?:ly accepted)?|angenommen|abgelehnt|accepté|refusé|aceptado|rechazado|accettato|aceito|accepterat|godkänd)\s*:/i.test(m.subject || '')) {
+      record(findThread(m), 'auto', { category: 'calendar_reply', summary: m.subject }); return;
+    }
     if (isBounce(m)) {
       const addrs = [...new Set([...(m.failedRecipients || '').split(/[\s,]+/), ...(m.text.match(/[^\s<>"'():;,]+@[^\s<>"'():;,]+\.[a-z]{2,}/gi) || [])].map((x) => x.toLowerCase()))];
       const t = addrs.map((a) => db.prepare("SELECT * FROM outreach_threads WHERE lower(email) = ? ORDER BY id DESC").get(a)).find(Boolean);
@@ -531,7 +541,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     const who = ag ? `${ag.name}, a partner agency already on PairMundo (code ${ag.code}, works as ${ag.network_side || 'not set'}, country ${ag.country || '?'})`
       : `${lead?.name || m.from} (${lead?.kind || 'unknown type'}, ${lead?.country || 'country unknown'}, website ${lead?.website || 'unknown'}). Notes: ${(lead?.notes || '').slice(0, 1500)}. Objections so far: ${lead?.objection || 'none'}`;
     let d;
-    try { d = await brain.handleReply({ who, history: historyOf(t), inbound: m, calendar: calendar(), stats: st?.line }); }
+    try { d = await brain.handleReply({ who, history: historyOf(t), inbound: m, calendar: calendar(t), stats: st?.line }); }
     catch (e) { d = { category: 'other', action: 'escalate', summary: `The agent could not read this reply (${e.message}).`, reply_text: '', image: 'swipe-match-chat.jpg', escalate_reason: 'The automatic answer failed.' }; }
     db.prepare('UPDATE outreach_messages SET category = ?, summary = ? WHERE id = ?').run(d.category, d.summary, inId);
     await applyDecision(t, d, m);
@@ -673,7 +683,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     const t = newThread({ leadId: l.id, email: l.email, purpose });
     try {
       const pitch = (l.notes || '').match(/Pitch: ([^\n]+)/)?.[1] || null;
-      const e = await brain.firstEmail({ lead: { ...l, lang: langOf(l) }, revive: purpose === 'revive', calendar: calendar(), prepared: pitch });
+      const e = await brain.firstEmail({ lead: { ...l, lang: langOf(l) }, revive: purpose === 'revive', calendar: calendar(t), prepared: pitch });
       addOut(t, { kind: purpose === 'revive' ? 'revive' : 'first', subject: e.subject, text: e.text, image: MEDIA[e.image] ? e.image : 'swipe-match-chat.jpg' });
       updThread(t.id, { subject: e.subject });
     } catch (err) {
@@ -736,7 +746,7 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     }
   };
   const queueFollowUp = async (t, lead, step) => {
-    const e = await brain.followUp({ lead: { ...(lead || agencyOf(t) || {}), lang: langOf(lead || agencyOf(t)) }, step, history: historyOf(t), calendar: calendar() });
+    const e = await brain.followUp({ lead: { ...(lead || agencyOf(t) || {}), lang: langOf(lead || agencyOf(t)) }, step, history: historyOf(t), calendar: calendar(t) });
     // Information first: the first follow-up brings a one-page overview made for them, unless they already have one.
     if (e.onepager?.headline && !t.onepager) updThread(t.id, { onepager: JSON.stringify(e.onepager) });
     addOut(t, { kind: 'follow_up', text: e.text, image: MEDIA[e.image] ? e.image : 'swipe-match-chat.jpg' });
@@ -790,13 +800,13 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
       th ??= newThread({ ambassadorId: a.id, email: to || `agency-${a.id}@no-email.invalid`, purpose: 'partner' });
       let n = null;
       if (kind === 'nudge') {
-        try { n = await brain.nudge({ agency: { ...a, lang: langOf(a) }, stats: s.line, issues, calendar: calendar() }); } catch (e) { event('error', `Nudge for ${a.name}: ${e.message}`); }
+        try { n = await brain.nudge({ agency: { ...a, lang: langOf(a) }, stats: s.line, issues, calendar: calendar(th) }); } catch (e) { event('error', `Nudge for ${a.name}: ${e.message}`); }
         n ??= fallbackNudge(a, s);
       } else {
         const done = db.prepare("SELECT COUNT(*) n FROM outreach_messages WHERE thread_id = ? AND kind = 'checkin' AND status = 'sent'").get(th.id).n;
-        const args = { agency: { ...a, lang: langOf(a) }, stats: s.line, issues, calendar: calendar(), welcome: sinceLast == null, offerCall: done % 3 === 2 || sinceLast == null, history: historyOf(th) };
+        const args = { agency: { ...a, lang: langOf(a) }, stats: s.line, issues, calendar: calendar(th), welcome: sinceLast == null, offerCall: done % 3 === 2 || sinceLast == null, history: historyOf(th) };
         try { n = await brain.checkin(args); } catch (e) { event('error', `Check-in for ${a.name}: ${e.message}`); }
-        n ??= fallbackCheckin(a, s, args);
+        n ??= fallbackCheckin(a, s, args, th);
       }
       const msg = { kind, subject: n.subject, text: n.text, image: MEDIA[n.image] ? n.image : kind === 'nudge' ? 'we-upload-your-au-pairs.jpg' : 'swipe-match-chat.jpg', note: (n.in_app_note || '').slice(0, 240) || null };
       if (!to) {
@@ -830,13 +840,13 @@ export function mountOutreach(app, api, { db, wrap, requireRole, HttpError, str,
     image: 'we-upload-your-au-pairs.jpg',
   });
 
-  const fallbackCheckin = (a, s, { welcome, offerCall }) => ({
+  const fallbackCheckin = (a, s, { welcome, offerCall }, th = null) => ({
     subject: welcome ? `Welcome to PairMundo, ${a.name}: how is it going?` : `${a.name} on PairMundo: a quick check-in`,
     text: [`Hi ${a.contact_name ? a.contact_name.split(' ')[0] : `${a.name} team`},`,
       welcome ? `It's been about a week since ${a.name} joined PairMundo, so I wanted to check in. How have the first days been, and is anything unclear?`
         : `A quick check-in from PairMundo. ${s.aupairs ? `${s.aupairs} au pairs have joined with your code ${a.code} so far${s.placements ? `, and ${s.placements} placements have started` : ''}. Thank you.` : `Your code ${a.code} is ready whenever your au pairs are.`}`,
       'Is there anything your au pairs or families keep asking about, or something that would make PairMundo more useful for you? Just reply here.',
-      offerCall ? `If it's easier to talk, you can book a 15-minute catch-up with me here: ${calendar()}` : null,
+      offerCall ? `If it's easier to talk, you can book a 15-minute catch-up with me here: ${calendar(th)}` : null,
       'Warm regards,\nBadji'].filter(Boolean).join('\n\n'),
     in_app_note: 'Badji is checking in: how is PairMundo working for you? Reply to his email or write to him anytime.',
     image: 'swipe-match-chat.jpg',
@@ -1045,7 +1055,7 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
       <img class="wide" src="/media/email/swipe-match-chat.jpg" alt="Swipe, match and chat in the PairMundo app">
       <div class="grid">${(o.points || []).map((p) => `<div class="card"><h2>${esc(p.title)}</h2><p>${esc(p.text)}</p></div>`).join('')}</div>
       ${o.terms?.length ? `<div class="card"><h2>Terms for you</h2><ul>${o.terms.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
-      <div class="card"><h2>Next step</h2><p>${esc(o.next_step)}</p><p>Questions? Just reply to the email: Badji answers every one.</p><p><a class="btn" href="${esc(calendar())}">Or book a 15-minute call</a></p></div>
+      <div class="card"><h2>Next step</h2><p>${esc(o.next_step)}</p><p>Questions? Just reply to the email: Badji answers every one.</p><p><a class="btn" href="${esc(calendar(t))}">Or book a 15-minute call</a></p></div>
       <p class="muted">PairMundo · <a href="https://pairmundo.com">pairmundo.com</a></p>`));
   });
 
@@ -1063,7 +1073,7 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
     return {
       name: AGENT_NAME, mailbox: mailbox?.address || null, ai: !!brain.ai, mode: mode(), paused_reason: get('paused_reason'), mode_before_pause: get('mode_before_pause'), started_on: get('started_on'), auto_on: get('auto_on'),
       keep_approval: get('keep_approval') === '1', cap_today: capToday(), sent_today: sentToday(), daily_cap: Number(get('daily_cap')) || FULL_CAP, max_cap: MAX_CAP,
-      calendar_url: calendar(), notify_email: notifyTo(), threads: counts,
+      calendar_url: googleCalendar(), meet_in_app: get('meet_in_app') !== '0', notify_email: notifyTo(), threads: counts,
       leads_ready: db.prepare("SELECT COUNT(*) n FROM partner_leads WHERE stage = 'target' AND email IS NOT NULL AND email <> ''").get().n,
       waiting: db.prepare("SELECT * FROM outreach_messages WHERE direction = 'out' AND status IN ('held', 'draft', 'failed') ORDER BY status = 'held' DESC, kind = 'reply' DESC, id").all().map(messageView),
       queued: db.prepare("SELECT COUNT(*) n FROM outreach_messages WHERE direction = 'out' AND status = 'queued'").get().n,
@@ -1201,5 +1211,7 @@ h1{color:#1f2a5c;font-size:30px;line-height:1.15;margin:8px 0 12px}h2{color:#1f2
   };
   api.post('/admin/outreach/run', admin, wrap((req) => runJob(req.body?.job)));
 
-  return { tick, runJob, health, scout, digest, plan, sendDue, pollInbox, status, research, retryBookings, planMeeting };
+  return { tick, runJob, health, scout, digest, plan, sendDue, pollInbox, status, research, retryBookings, planMeeting,
+    // For the calls held in PairMundo (meetings.js).
+    get, set, event, notifyTo, mailbox, applyBooking, bookingThread, threadForLead, calendar };
 }
